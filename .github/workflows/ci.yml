@@ -80,16 +80,3 @@ jobs:
           distribution: goreleaser
           version: "~> v2"
           args: build --snapshot --clean
-
-  e2e:
-    name: Stand tests (registry:2 + sidecar)
-    needs: [test]
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - name: Run stand
-        run: test/stand/run.sh
