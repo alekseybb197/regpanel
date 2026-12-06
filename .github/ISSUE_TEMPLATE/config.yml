@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Вопросы и обсуждения
+    url: https://github.com/alekseybb197/regpanel/discussions
+    about: Вопросы по использованию, конфигурации и развёртыванию — не создавайте issue
+  - name: Сообщения об уязвимостях
+    url: https://github.com/alekseybb197/regpanel/security/advisories/new
+    about: Приватный отчёт о безопасности (модель угроз — docs/security.md), не публичный issue

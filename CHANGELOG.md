@@ -42,6 +42,10 @@
   SBOM и attestation).
 - Документация: архитектура, конфигурация, развёртывание (systemd, Docker, Compose,
   Kubernetes), безопасность, тестирование, перенос в GitHub.
+- Шаблоны GitHub: `CONTRIBUTING.md` (процесс, стандарты Go, локальные проверки, ревью),
+  `.github/PULL_REQUEST_TEMPLATE.md` (чек-лист с обязательными `make`-целями и отметкой
+  затронутых пакетов), `.github/ISSUE_TEMPLATE/bug_report.md` и `feature_request.md`
+  (реестр, конфигурация, версии, отсутствие внешних зависимостей).
 
 ### Изменено
 

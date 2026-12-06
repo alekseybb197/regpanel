@@ -123,4 +123,7 @@ make e2e      # стенд registry:2 + сайдкар в docker compose и ст
 make docker   # образ
 ```
 
+Участие в разработке — процесс, ветки, стандарты кода и требования к PR:
+[CONTRIBUTING.md](CONTRIBUTING.md). Шаблоны issues — в `.github/ISSUE_TEMPLATE/`.
+
 Изменения фиксируются в [CHANGELOG.md](CHANGELOG.md).
