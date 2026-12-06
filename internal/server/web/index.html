@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>regpanel</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo" aria-hidden="true"></span><span id="title">regpanel</span></div>
+    <label class="reg-select">
+      <span class="status-dot" id="reg-status" title="Состояние реестра"></span>
+      <select id="registry" aria-label="Реестр"></select>
+    </label>
+    <input id="filter" type="search" placeholder="Фильтр: репозиторий или тег  ( / )" aria-label="Фильтр" autocomplete="off" spellcheck="false">
+    <div class="actions">
+      <button id="btn-refresh" class="icon-btn" title="Обновить каталог (R)" aria-label="Обновить"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
+      <button id="btn-upload" class="icon-btn" title="Загрузить образ (U)" aria-label="Загрузить образ"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="m6 10 6-6 6 6"/><path d="M4 20h16"/></svg></button>
+      <button id="btn-theme" class="icon-btn" title="Тема" aria-label="Переключить тему"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g class="ti ti-auto"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></g><g class="ti ti-light"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></g><g class="ti ti-dark"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></g></svg></button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="pane list-pane" aria-label="Репозитории">
+      <div class="pane-head"><span>Репозитории</span><span id="repo-count" class="muted"></span></div>
+      <ul id="tree" class="tree" role="tree" tabindex="-1"></ul>
+      <div id="list-empty" class="empty hidden"></div>
+    </aside>
+    <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" tabindex="0" title="Перетащите для изменения ширины"></div>
+    <section class="pane details-pane" aria-label="Сведения">
+      <div id="details" class="details">
+        <div class="empty">Выберите тег слева. Правая кнопка мыши — операции.</div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="statusbar"><span id="status-text"></span><span id="version" class="muted"></span></footer>
+
+  <div id="ctxmenu" class="ctxmenu hidden" role="menu"></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <dialog id="upload-dialog" class="dialog">
+    <form id="upload-form" method="dialog">
+      <h2>Загрузка образа</h2>
+      <p class="muted small">Архив <code>docker save</code> или OCI layout (<code>.tar</code> / <code>.tar.gz</code>).</p>
+      <label>Реестр <input id="up-registry" type="text" readonly></label>
+      <label>Файл <input id="up-file" type="file" accept=".tar,.tgz,.gz,application/x-tar,application/gzip" required></label>
+      <div class="row">
+        <label class="grow">Репозиторий <input id="up-repo" type="text" required placeholder="team/app" spellcheck="false" autocomplete="off"></label>
+        <label>Тег <input id="up-tag" type="text" required placeholder="latest" spellcheck="false" autocomplete="off"></label>
+      </div>
+      <details class="small">
+        <summary>Дополнительно</summary>
+        <div class="row">
+          <label class="grow">Образ в архиве <input id="up-source" type="text" placeholder="если в архиве несколько образов" spellcheck="false"></label>
+          <label>Платформа <input id="up-platform" type="text" placeholder="linux/amd64" spellcheck="false"></label>
+        </div>
+      </details>
+      <progress id="up-progress" max="100" value="0" class="hidden"></progress>
+      <div id="up-message" class="small"></div>
+      <div class="dialog-actions">
+        <button type="button" id="up-cancel" class="btn">Отмена</button>
+        <button type="submit" id="up-submit" class="btn primary">Загрузить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="copy-dialog" class="dialog">
+    <form id="copy-form" method="dialog">
+      <h2>Копирование в другой реестр</h2>
+      <p class="muted small">Серверное копирование с сохранением digest; многоплатформенный индекс переносится целиком, платформа — опционально.</p>
+      <label>Источник <input id="copy-source" type="text" readonly></label>
+      <label>Реестр-приёмник <select id="copy-target" required></select></label>
+      <div class="row">
+        <label class="grow">Репозиторий <input id="copy-repo" type="text" required spellcheck="false" autocomplete="off"></label>
+        <label>Тег <input id="copy-tag" type="text" required placeholder="latest" spellcheck="false" autocomplete="off"></label>
+      </div>
+      <label>Только платформа <input id="copy-platform" type="text" placeholder="linux/amd64 (пусто — весь индекс)" spellcheck="false" autocomplete="off"></label>
+      <div id="copy-message" class="small"></div>
+      <div class="dialog-actions">
+        <button type="button" id="copy-cancel" class="btn">Отмена</button>
+        <button type="submit" id="copy-submit" class="btn primary">Копировать</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="delete-dialog" class="dialog">
+    <form id="delete-form" method="dialog">
+      <h2>Удалить</h2>
+      <p class="muted small" id="del-warning"></p>
+      <p class="small"><b id="del-target"></b></p>
+      <div class="dialog-actions">
+        <button type="button" id="del-cancel" class="btn">Отмена</button>
+        <button type="submit" id="del-submit" class="btn danger">Удалить</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

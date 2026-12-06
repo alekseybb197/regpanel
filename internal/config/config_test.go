@@ -1,0 +1,213 @@
+package config
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func write(t *testing.T, path, s string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDefaults(t *testing.T) {
+	l, err := LoadBytes([]byte("registries:\n- name: local\n  url: http://localhost:5000\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := l.Config
+	if c.Server.Listen != DefaultListen || !c.Server.IsLoopback() || c.Server.TLS.Enabled || c.Server.Auth.Basic.Enabled {
+		t.Fatalf("unexpected defaults: %+v", c.Server)
+	}
+	if c.Registries[0].PullHost != "localhost:5000" || c.Registries[0].Timeout != DefaultRegistryTO {
+		t.Fatalf("registry defaults: %+v", c.Registries[0])
+	}
+	if !c.Watch.IsEnabled() || c.Server.MaxUploadSize != DefaultMaxUpload {
+		t.Fatal("watch/upload defaults")
+	}
+}
+
+func TestValidation(t *testing.T) {
+	cases := map[string]string{
+		"bad listen":      "server: {listen: nope}\n",
+		"cert w/o key":    "server:\n  tls: {enabled: true, certFile: a.pem}\n",
+		"auth no users":   "server:\n  auth:\n    basic: {enabled: true}\n",
+		"two passwords":   "server:\n  auth:\n    basic:\n      enabled: true\n      users:\n      - {username: a, password: x, passwordHash: y}\n",
+		"bad hash":        "server:\n  auth:\n    basic:\n      users:\n      - {username: a, passwordHash: 'md5$x'}\n",
+		"dup registry":    "registries:\n- {name: a, url: 'http://x'}\n- {name: a, url: 'http://y'}\n",
+		"bad scheme":      "registries:\n- {name: a, url: 'ftp://x'}\n",
+		"creds in url":    "registries:\n- {name: a, url: 'http://u:p@x'}\n",
+		"bad name":        "registries:\n- {name: 'a b', url: 'http://x'}\n",
+		"token+user":      "registries:\n- {name: a, url: 'http://x', token: t, username: u}\n",
+		"unknown field":   "server: {lisen: ':80'}\n",
+		"bad level":       "log: {level: trace}\n",
+		"bad size":        "server: {maxUploadSize: 10XB}\n",
+		"watch too often": "watch: {interval: 10ms}\n",
+	}
+	for name, in := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadBytes([]byte(in)); err == nil {
+				t.Fatalf("expected error for:\n%s", in)
+			}
+		})
+	}
+}
+
+func TestByteSize(t *testing.T) {
+	for in, want := range map[string]ByteSize{"1024": 1024, "1KiB": 1024, "10MiB": 10 << 20, "2GiB": 2 << 30, "1GB": 1e9, "5 MiB": 5 << 20} {
+		got, err := ParseByteSize(in)
+		if err != nil || got != want {
+			t.Errorf("%s: got %d, %v", in, got, err)
+		}
+	}
+	if _, err := ParseByteSize("-1"); err == nil {
+		t.Error("negative must fail")
+	}
+	if _, err := ParseByteSize("9999999999TiB"); err == nil {
+		t.Error("overflow must fail")
+	}
+}
+
+func TestExpandEnv(t *testing.T) {
+	t.Setenv("RP_A", "va")
+	t.Setenv("RP_EMPTY", "")
+	cases := map[string]string{
+		"x${RP_A}y":          "xvay",
+		"${RP_MISSING:-def}": "def",
+		"${RP_EMPTY:-def}":   "def",
+		"${RP_EMPTY}":        "",
+		"$$${RP_A}":          "$va",
+		"price $5":           "price $5",
+	}
+	for in, want := range cases {
+		got, err := ExpandEnv(in)
+		if err != nil || got != want {
+			t.Errorf("%q: got %q, %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"${RP_MISSING}", "${", "${1A}"} {
+		if _, err := ExpandEnv(bad); err == nil {
+			t.Errorf("%q: expected error", bad)
+		}
+	}
+}
+
+func TestPasswordHash(t *testing.T) {
+	h, err := HashPassword("s3cret", minIterations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ph, err := ParsePasswordHash(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ph.Verify("s3cret") || ph.Verify("S3cret") || ph.Verify("") {
+		t.Fatal("verify mismatch")
+	}
+	if _, err := HashPassword("x", 10); err == nil {
+		t.Fatal("too few iterations must fail")
+	}
+}
+
+func TestLoadDirMergeAndSecrets(t *testing.T) {
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "conf.d")
+	if err := os.Mkdir(conf, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(dir, "pw")
+	write(t, secret, "topsecret\n")
+	t.Setenv("RP_PORT", "9090")
+	write(t, filepath.Join(conf, "00-base.yaml"), "server:\n  listen: 127.0.0.1:${RP_PORT}\nregistries:\n- name: a\n  url: http://a:5000\n")
+	write(t, filepath.Join(conf, "10-extra.yml"), "registries:\n- name: b\n  url: https://b\n  username: u\n  passwordFile: "+secret+"\nlog: {level: debug}\n")
+	write(t, filepath.Join(conf, ".hidden.yaml"), "garbage: [")
+	write(t, filepath.Join(conf, "README.txt"), "ignored")
+	l, err := Load([]string{conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := l.Config
+	if c.Server.Listen != "127.0.0.1:9090" || len(c.Registries) != 2 || c.Registries[1].Password != "topsecret" || c.Log.Level != "debug" {
+		t.Fatalf("merged config wrong: %+v", c)
+	}
+	if len(l.Sources) != 2 || !contains(l.Files, secret) {
+		t.Fatalf("files: %v", l.Files)
+	}
+}
+
+func contains(s []string, v string) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func TestWatcherReloadsAndKeepsOldOnError(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "c.yaml")
+	write(t, f, "watch: {interval: 200ms}\nlog: {level: info}\n")
+	l, err := Load([]string{f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var applied atomic.Value
+	applied.Store("info")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := &Watcher{Paths: []string{f}, Apply: func(n *Loaded) error { applied.Store(n.Config.Log.Level); return nil }}
+	go w.Run(ctx, l)
+
+	waitFor := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if applied.Load() == want {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("level not %q, got %v", want, applied.Load())
+	}
+	write(t, f, "watch: {interval: 200ms}\nlog: {level: debug}\n")
+	waitFor("debug")
+	write(t, f, "watch: {interval: 200ms}\nlog: {level: bogus}\n") // невалидно — игнорируется
+	time.Sleep(700 * time.Millisecond)
+	if applied.Load() != "debug" {
+		t.Fatal("invalid config must not be applied")
+	}
+	// Атомарная замена через rename.
+	tmp := filepath.Join(dir, "c.yaml.tmp")
+	write(t, tmp, "watch: {interval: 200ms}\nlog: {level: warn}\n")
+	if err := os.Rename(tmp, f); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("warn")
+}
+
+func TestRegistryLookup(t *testing.T) {
+	l, err := LoadBytes([]byte("registries:\n- {name: a, url: 'http://a'}\n- {name: b, url: 'http://b'}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := l.Config.Registry(""); !ok || r.Name != "a" {
+		t.Fatal("default registry must be first")
+	}
+	if r, ok := l.Config.Registry("b"); !ok || r.Name != "b" {
+		t.Fatal("lookup b")
+	}
+	if _, ok := l.Config.Registry("zzz"); ok {
+		t.Fatal("unknown must fail")
+	}
+	if !strings.Contains(DefaultListen, "127.0.0.1") {
+		t.Fatal("default must be loopback")
+	}
+}

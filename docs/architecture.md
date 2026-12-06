@@ -1,0 +1,198 @@
+# Архитектура
+
+## Компоненты
+
+```mermaid
+flowchart LR
+    subgraph Browser["Браузер"]
+        UI["UI (index.html + app.js)<br/>список / сведения / контекстное меню"]
+    end
+
+    subgraph regpanel["regpanel (один процесс)"]
+        direction TB
+        MW["middleware:<br/>логирование → security headers →<br/>basic auth + лимит попыток → CSRF"]
+        API["HTTP API /api/registries/{reg}/…"]
+        STATE[("state (atomic.Pointer)<br/>cfg, клиенты реестров, пользователи")]
+        CERT[("сертификат (atomic.Pointer)")]
+        REG["registry.Client<br/>Basic/Bearer, пагинация,<br/>проверка digest"]
+        EXP["экспорт: OCI layout + manifest.json"]
+        IMP["импорт: docker save / OCI layout"]
+        DEL["удаление: тег → digest → DELETE манифеста"]
+        COPY["копирование: source → spool → push → PUT"]
+        W["config.Watcher<br/>опрос sha256 файлов"]
+        CLI["CLI-команды"]
+    end
+
+    subgraph Files["Файлы"]
+        Y["*.yaml / conf.d/"]
+        S["секреты, сертификаты, CA"]
+    end
+
+    R1[("Registry A")]
+    R2[("Registry B")]
+    T["token service"]
+
+    UI -- "HTTP(S)" --> MW --> API
+    API --> STATE
+    API --> REG
+    REG --> EXP
+    REG --> IMP
+    REG --> DEL
+    REG --> COPY
+    REG -- "Distribution API v2" --> R1
+    REG --> R2
+    COPY -- "source pull / target push" --> R1
+    COPY --> R2
+    REG -. "Bearer token" .-> T
+    W -- "Load → Validate → Apply" --> STATE
+    W --> CERT
+    Y --> W
+    S --> W
+    CLI --> REG
+```
+
+| Пакет | Назначение |
+|---|---|
+| `cmd/regpanel` | точка входа |
+| `internal/cli` | разбор аргументов, команды, запуск сервиса, SIGHUP, healthcheck |
+| `internal/config` | модель, загрузка/слияние YAML, `${ENV}`, валидация, секреты из файлов, PBKDF2, watcher |
+| `internal/yamlite` | парсер подмножества YAML и декодер в структуры (без внешних зависимостей) |
+| `internal/registry` | клиент Registry API v2, аутентификация, экспорт/импорт/копирование образов, удаление тегов и манифестов |
+| `internal/registry/registrytest` | in-memory реестр для тестов, генераторы архивов |
+| `internal/server` | HTTP-сервер, middleware, TLS, API, встроенный UI (`web/`, `go:embed`) |
+| `internal/version` | версия сборки (`-ldflags -X`) |
+
+Внешних Go-зависимостей нет — только стандартная библиотека Go 1.24
+(`crypto/pbkdf2` появился в 1.24). Это упрощает аудит и исключает supply-chain риски
+для компонента, который держит учётные данные реестров.
+
+## Горячее применение конфигурации
+
+```mermaid
+sequenceDiagram
+    participant FS as Файлы
+    participant W as Watcher
+    participant L as config.Load
+    participant S as Server.Apply
+    participant H as HTTP-обработчики
+
+    loop каждые watch.interval
+        W->>FS: sha256 всех YAML + секретов + сертификатов,<br/>состав каталогов
+        alt отпечаток не изменился
+            W-->>W: ждать
+        else изменился
+            W->>W: пауза interval/4 (запись могла не завершиться)
+            W->>L: перечитать и провалидировать
+            alt ошибка
+                L-->>W: error
+                W-->>W: лог, остаётся прежняя конфигурация
+            else ок
+                W->>S: Apply(newConfig)
+                S->>S: новые клиенты реестров, пользователи, уровень лога
+                S->>S: перечитать сертификат (GetCertificate — без рестарта)
+                S->>H: atomic swap state
+                opt изменились listen или tls.enabled
+                    S->>S: graceful shutdown старого листенера
+                    S->>S: новый листенер; при ошибке — откат на старый
+                end
+            end
+        end
+    end
+```
+
+Почему опрос, а не inotify: Kubernetes обновляет ConfigMap/Secret подменой симлинка
+`..data`, редакторы и Ansible пишут через временный файл и `rename`, Docker bind mount
+одного файла «застревает» на старом inode. Сравнение sha256 содержимого корректно во всех
+этих случаях и стоит доли миллисекунды на интервал. Отпечаток при загрузке считается по
+фактически прочитанным байтам, поэтому изменение, случившееся между чтением файла и
+запуском watcher-а, не теряется. `SIGHUP` вызывает внеочередное перечитывание.
+
+Текущие запросы доигрываются со старым снимком `state` — переключение атомарное, без
+блокировок на горячем пути.
+
+## Выгрузка образа
+
+```mermaid
+sequenceDiagram
+    participant B as Браузер / CLI
+    participant P as regpanel
+    participant R as Registry
+
+    B->>P: GET download/image?repo&ref[&platform]
+    P->>R: GET manifest (Accept: OCI/Docker index+manifest)
+    alt индекс
+        P->>P: выбор платформы (по умолчанию linux/<arch сервера>)
+        P->>R: GET manifest по digest
+    end
+    Note over P: ошибки до этого момента → JSON 4xx/5xx
+    P-->>B: 200, Content-Disposition: *.tar
+    P->>R: GET config blob
+    P-->>B: oci-layout, index.json, manifest.json, манифест, конфигурация
+    loop слои
+        P->>R: GET blob (поток)
+        P-->>B: tar-запись; digest и размер проверяются на лету
+    end
+    Note over P,B: при несовпадении digest соединение обрывается<br/>(http.ErrAbortHandler) — клиент не получит «успешный» битый файл
+```
+
+Архив одновременно является OCI Image Layout (`index.json`, `oci-layout`, `blobs/`) и
+архивом формата `docker save` (`manifest.json` с путями в `blobs/`) — так его понимают
+`docker load` (включая Docker < 25), `podman load`, `skopeo`, `crane`, containerd.
+Слои пишутся как есть (сжатыми), без перепаковки.
+
+## Загрузка образа
+
+1. Тело запроса потоково пишется во временный файл с лимитом `maxUploadSize`.
+2. `.tar.gz` распаковывается во временный `.tar` (лимит распаковки — 4×`maxUploadSize`).
+3. Строится индекс tar-архива «имя → смещение» без извлечения на диск; поддерживаются
+   symlink/hardlink (классический `docker save` дедуплицирует слои симлинками),
+   записи с `..` и абсолютными путями отвергаются.
+4. Формат:
+   - `index.json` → OCI layout: манифесты и блобы загружаются как есть, digest сохраняется
+     бит-в-бит; для multi-platform индекса загружаются все платформы, при неполном
+     индексе (типично для `docker save` из containerd-хранилища) — единственная
+     имеющаяся платформа или указанная явно.
+   - `manifest.json` → классический `docker save`: строится OCI-манифест, тип слоя
+     определяется по сигнатуре (gzip/zstd/tar), для несжатых слоёв digest сверяется
+     с `rootfs.diff_ids`.
+5. Каждый блоб: `HEAD` (есть — пропуск) → `POST /blobs/uploads/` → монолитный
+   `PUT ?digest=`. Реестр сам проверяет digest.
+6. `PUT` манифеста под тегом; сверяется `Docker-Content-Digest`.
+
+## Копирование между реестрами
+
+`registry.CopyImage` переносит образ из реестра-источника в реестр-приёмник
+напрямую, без промежуточного архива: источник и приёмник — два клиента
+`registry.Client` из одного `state`. Структура повторяет `importer.pushTree`, но
+источником служит не tar-архив:
+
+1. `GET` манифеста источника по тегу или digest.
+2. Индекс: для каждого дочернего дескриптора рекурсивно переносится манифест
+   (в приёмнике — под своим digest), затем индекс — под целевым тегом. С
+   `--platform` берётся единственный дочерний манифест и кладётся под целевой тег
+   (индекс не переносится).
+3. Образ: для `config` и `layers` — `HEAD` в приёмнике (есть — пропуск, иначе
+   `GET` из источника во временный файл, `POST`+`PUT ?digest=` в приёмник).
+4. `PUT` манифеста; digest сохраняется бит-в-бит (`PutManifest` сверяет
+   `Docker-Content-Digest`).
+
+Почему промежуточный файл: `GetBlob` отдаёт не seekable поток (с проверкой
+digest/size на EOF), а `PushBlob` требует `ReaderAt` для повтора запроса после
+`401`. Поэтому блоб спуливается в temp-файл (каталог `server.tempDir`) и
+отдаётся через `io.NewSectionReader`. Внешние слои
+(`foreign`/`nondistributable`), которых нет в источнике, пропускаются. Целевой
+реестр с `readOnly: true` запрещает копирование; копирование в тот же реестр —
+это перетегирование (все блобы пропускаются, копируются только манифесты).
+
+## Аутентификация к реестрам
+
+Клиент реагирует на `401` по заголовку `WWW-Authenticate`:
+
+- `Basic` — повтор с `username/password`, схема запоминается;
+- `Bearer realm,service,scope` — запрос токена у `realm` с нужным scope
+  (`registry:catalog:*`, `repository:<repo>:pull`, `repository:<repo>:pull,push`,
+  `repository:<repo>:pull,delete`), кеш токенов по scope с учётом `expires_in`;
+- статический `token` из конфигурации — сразу `Authorization: Bearer`.
+
+Тело запросов воспроизводимо (фабрика `io.Reader`), поэтому повтор после 401 корректен
+и для загрузки больших слоёв.

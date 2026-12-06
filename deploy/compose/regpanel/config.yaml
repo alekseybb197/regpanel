@@ -1,0 +1,18 @@
+server:
+  listen: 0.0.0.0:8443
+  tls:
+    enabled: true
+    selfSigned:
+      hosts: [registry.example.com, localhost, 127.0.0.1]
+      cacheDir: /var/lib/regpanel/tls
+  auth:
+    basic:
+      enabled: true
+      users:
+        - username: admin
+          passwordFile: /run/secrets/regpanel/admin
+  tempDir: /var/tmp/regpanel
+registries:
+  - name: main
+    url: http://localhost:5000
+    pullHost: registry.example.com:5001

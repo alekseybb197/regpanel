@@ -1,0 +1,41 @@
+# /etc/systemd/system/regpanel.service
+[Unit]
+Description=regpanel — web panel for Docker Registry
+Documentation=https://github.com/alekseybb197/regpanel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=regpanel
+Group=regpanel
+Environment=REGPANEL_CONFIG=/etc/regpanel
+ExecStart=/usr/local/bin/regpanel serve
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3s
+
+# Состояние: кеш самоподписанного сертификата (server.tls.selfSigned.cacheDir) и временные файлы
+StateDirectory=regpanel
+RuntimeDirectory=regpanel
+Environment=TMPDIR=/var/lib/regpanel
+
+# Песочница
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+ReadOnlyPaths=/etc/regpanel
+
+[Install]
+WantedBy=multi-user.target

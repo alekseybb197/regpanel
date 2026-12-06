@@ -1,0 +1,373 @@
+// Package config — модель конфигурации regpanel, загрузка из набора YAML-файлов,
+// валидация и отслеживание изменений.
+package config
+
+import (
+	"fmt"
+	"net"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config — полная конфигурация приложения.
+type Config struct {
+	Server     Server     `yaml:"server"`
+	Registries []Registry `yaml:"registries"`
+	Log        Log        `yaml:"log"`
+	UI         UI         `yaml:"ui"`
+	Watch      Watch      `yaml:"watch"`
+}
+
+// Server — параметры встроенного HTTP(S)-сервера.
+type Server struct {
+	// Listen — адрес прослушивания. По умолчанию 127.0.0.1:8080 (только localhost).
+	Listen            string        `yaml:"listen"`
+	TLS               TLS           `yaml:"tls"`
+	Auth              Auth          `yaml:"auth"`
+	MaxUploadSize     ByteSize      `yaml:"maxUploadSize"`
+	TempDir           string        `yaml:"tempDir"`
+	ReadHeaderTimeout time.Duration `yaml:"readHeaderTimeout"`
+	IdleTimeout       time.Duration `yaml:"idleTimeout"`
+	ShutdownTimeout   time.Duration `yaml:"shutdownTimeout"`
+	// TrustProxyHeaders — доверять X-Forwarded-For при логировании и лимитах (за reverse proxy).
+	TrustProxyHeaders bool `yaml:"trustProxyHeaders"`
+}
+
+// TLS — настройки HTTPS. Enabled без certFile/keyFile = самоподписанный сертификат.
+type TLS struct {
+	Enabled    bool       `yaml:"enabled"`
+	CertFile   string     `yaml:"certFile"`
+	KeyFile    string     `yaml:"keyFile"`
+	SelfSigned SelfSigned `yaml:"selfSigned"`
+}
+
+// SelfSigned — параметры автоматически создаваемого сертификата.
+type SelfSigned struct {
+	// Hosts — DNS-имена и IP для SAN. По умолчанию localhost, 127.0.0.1, ::1 и hostname.
+	Hosts []string `yaml:"hosts"`
+	// CacheDir — каталог для сохранения сертификата между перезапусками (пусто — только в памяти).
+	CacheDir string        `yaml:"cacheDir"`
+	ValidFor time.Duration `yaml:"validFor"`
+}
+
+// UsesSelfSigned сообщает, нужен ли самоподписанный сертификат.
+func (t TLS) UsesSelfSigned() bool { return t.Enabled && t.CertFile == "" && t.KeyFile == "" }
+
+// Auth — аутентификация доступа к панели.
+type Auth struct {
+	Basic BasicAuth `yaml:"basic"`
+}
+
+// BasicAuth — HTTP Basic аутентификация.
+type BasicAuth struct {
+	Enabled bool   `yaml:"enabled"`
+	Realm   string `yaml:"realm"`
+	Users   []User `yaml:"users"`
+}
+
+// User — учётная запись панели. Задаётся ровно одно из Password, PasswordFile, PasswordHash.
+type User struct {
+	Username     string `yaml:"username"`
+	Password     string `yaml:"password"`
+	PasswordFile string `yaml:"passwordFile"`
+	// PasswordHash — PBKDF2-SHA256 хеш (см. `regpanel hash-password`).
+	PasswordHash string `yaml:"passwordHash"`
+}
+
+// Registry — подключение к Docker Registry (Distribution API v2).
+type Registry struct {
+	Name         string `yaml:"name"`
+	URL          string `yaml:"url"`
+	Username     string `yaml:"username"`
+	Password     string `yaml:"password"`
+	PasswordFile string `yaml:"passwordFile"`
+	// Token — статический bearer-токен (альтернатива username/password).
+	Token     string `yaml:"token"`
+	TokenFile string `yaml:"tokenFile"`
+	// Insecure — не проверять TLS-сертификат реестра (только для стендов).
+	Insecure bool   `yaml:"insecure"`
+	CAFile   string `yaml:"caFile"`
+	// PullHost — хост:порт для pull-команд и тегов при экспорте (по умолчанию — хост из URL).
+	PullHost string        `yaml:"pullHost"`
+	Timeout  time.Duration `yaml:"timeout"`
+	PageSize int           `yaml:"pageSize"`
+	// ReadOnly — запретить загрузку и удаление образов в этом реестре.
+	ReadOnly bool `yaml:"readOnly"`
+}
+
+// Log — журналирование.
+type Log struct {
+	Level  string `yaml:"level"`  // debug|info|warn|error
+	Format string `yaml:"format"` // text|json
+}
+
+// UI — параметры интерфейса.
+type UI struct {
+	Title string `yaml:"title"`
+	Theme string `yaml:"theme"` // auto|light|dark — тема по умолчанию
+}
+
+// Watch — отслеживание изменений конфигурации.
+type Watch struct {
+	Enabled  *bool         `yaml:"enabled"`
+	Interval time.Duration `yaml:"interval"`
+}
+
+// IsEnabled — по умолчанию отслеживание включено.
+func (w Watch) IsEnabled() bool { return w.Enabled == nil || *w.Enabled }
+
+// ByteSize — размер в байтах; принимает 1024, 512KiB, 10MiB, 2GiB, 1GB.
+type ByteSize int64
+
+// UnmarshalYAMLScalar реализует yamlite.ScalarUnmarshaler.
+func (b *ByteSize) UnmarshalYAMLScalar(s string) error {
+	v, err := ParseByteSize(s)
+	if err != nil {
+		return err
+	}
+	*b = v
+	return nil
+}
+
+var sizeUnits = []struct {
+	suffix string
+	mult   int64
+}{
+	{"TiB", 1 << 40}, {"GiB", 1 << 30}, {"MiB", 1 << 20}, {"KiB", 1 << 10},
+	{"TB", 1e12}, {"GB", 1e9}, {"MB", 1e6}, {"KB", 1e3}, {"B", 1},
+}
+
+// ParseByteSize разбирает строку размера.
+func ParseByteSize(s string) (ByteSize, error) {
+	s = strings.TrimSpace(s)
+	mult := int64(1)
+	num := s
+	for _, u := range sizeUnits {
+		if strings.HasSuffix(s, u.suffix) {
+			mult = u.mult
+			num = strings.TrimSpace(strings.TrimSuffix(s, u.suffix))
+			break
+		}
+	}
+	n, err := strconv.ParseInt(num, 10, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("invalid size %q (examples: 512MiB, 10GiB)", s)
+	}
+	if n > 0 && mult > (1<<62)/n {
+		return 0, fmt.Errorf("size %q is too large", s)
+	}
+	return ByteSize(n * mult), nil
+}
+
+// Значения по умолчанию.
+const (
+	DefaultListen        = "127.0.0.1:8080"
+	DefaultMaxUpload     = ByteSize(10 << 30)
+	DefaultRegistryTO    = 60 * time.Second
+	DefaultPageSize      = 500
+	DefaultWatchInterval = 2 * time.Second
+)
+
+// ApplyDefaults заполняет незаданные поля.
+func (c *Config) ApplyDefaults() {
+	s := &c.Server
+	if s.Listen == "" {
+		s.Listen = DefaultListen
+	}
+	if s.MaxUploadSize == 0 {
+		s.MaxUploadSize = DefaultMaxUpload
+	}
+	if s.ReadHeaderTimeout == 0 {
+		s.ReadHeaderTimeout = 10 * time.Second
+	}
+	if s.IdleTimeout == 0 {
+		s.IdleTimeout = 120 * time.Second
+	}
+	if s.ShutdownTimeout == 0 {
+		s.ShutdownTimeout = 15 * time.Second
+	}
+	if s.Auth.Basic.Realm == "" {
+		s.Auth.Basic.Realm = "regpanel"
+	}
+	if s.TLS.SelfSigned.ValidFor == 0 {
+		s.TLS.SelfSigned.ValidFor = 365 * 24 * time.Hour
+	}
+	for i := range c.Registries {
+		r := &c.Registries[i]
+		if r.Timeout == 0 {
+			r.Timeout = DefaultRegistryTO
+		}
+		if r.PageSize == 0 {
+			r.PageSize = DefaultPageSize
+		}
+		if r.PullHost == "" {
+			if u, err := url.Parse(r.URL); err == nil {
+				r.PullHost = u.Host
+			}
+		}
+	}
+	if c.Log.Level == "" {
+		c.Log.Level = "info"
+	}
+	if c.Log.Format == "" {
+		c.Log.Format = "text"
+	}
+	if c.UI.Title == "" {
+		c.UI.Title = "regpanel"
+	}
+	if c.UI.Theme == "" {
+		c.UI.Theme = "auto"
+	}
+	if c.Watch.Interval == 0 {
+		c.Watch.Interval = DefaultWatchInterval
+	}
+}
+
+var registryNameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$`)
+
+// Validate проверяет согласованность конфигурации (после ApplyDefaults).
+func (c *Config) Validate() error {
+	var errs []string
+	add := func(f string, a ...any) { errs = append(errs, fmt.Sprintf(f, a...)) }
+
+	if _, port, err := net.SplitHostPort(c.Server.Listen); err != nil {
+		add("server.listen: %v", err)
+	} else if p, err := strconv.Atoi(port); err != nil || p < 0 || p > 65535 {
+		add("server.listen: invalid port %q", port)
+	}
+	t := c.Server.TLS
+	if (t.CertFile == "") != (t.KeyFile == "") {
+		add("server.tls: certFile and keyFile must be set together")
+	}
+	if !t.Enabled && t.CertFile != "" {
+		add("server.tls: certFile is set but tls.enabled is false")
+	}
+	if c.Server.TLS.SelfSigned.ValidFor < time.Hour {
+		add("server.tls.selfSigned.validFor: must be at least 1h")
+	}
+	if c.Server.MaxUploadSize < 0 {
+		add("server.maxUploadSize: must be positive")
+	}
+	ba := c.Server.Auth.Basic
+	if ba.Enabled && len(ba.Users) == 0 {
+		add("server.auth.basic: enabled but no users defined")
+	}
+	seenUsers := map[string]bool{}
+	for i, u := range ba.Users {
+		p := fmt.Sprintf("server.auth.basic.users[%d]", i)
+		if u.Username == "" || strings.Contains(u.Username, ":") {
+			add("%s.username: must be non-empty and must not contain ':'", p)
+		}
+		if seenUsers[u.Username] {
+			add("%s.username: duplicate %q", p, u.Username)
+		}
+		seenUsers[u.Username] = true
+		n := 0
+		for _, s := range []string{u.Password, u.PasswordFile, u.PasswordHash} {
+			if s != "" {
+				n++
+			}
+		}
+		if n != 1 {
+			add("%s: exactly one of password, passwordFile, passwordHash is required", p)
+		}
+		if u.PasswordHash != "" {
+			if _, err := ParsePasswordHash(u.PasswordHash); err != nil {
+				add("%s.passwordHash: %v", p, err)
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for i, r := range c.Registries {
+		p := fmt.Sprintf("registries[%d]", i)
+		if !registryNameRe.MatchString(r.Name) {
+			add("%s.name: %q must match %s", p, r.Name, registryNameRe)
+		}
+		if seen[r.Name] {
+			add("%s.name: duplicate %q", p, r.Name)
+		}
+		seen[r.Name] = true
+		u, err := url.Parse(r.URL)
+		switch {
+		case err != nil:
+			add("%s.url: %v", p, err)
+		case u.Scheme != "http" && u.Scheme != "https":
+			add("%s.url: scheme must be http or https", p)
+		case u.Host == "":
+			add("%s.url: host is required", p)
+		case u.User != nil:
+			add("%s.url: credentials in URL are not allowed, use username/password", p)
+		case u.RawQuery != "" || u.Fragment != "":
+			add("%s.url: query and fragment are not allowed", p)
+		}
+		if r.Password != "" && r.PasswordFile != "" {
+			add("%s: password and passwordFile are mutually exclusive", p)
+		}
+		if r.Token != "" && r.TokenFile != "" {
+			add("%s: token and tokenFile are mutually exclusive", p)
+		}
+		if (r.Token != "" || r.TokenFile != "") && r.Username != "" {
+			add("%s: token and username/password are mutually exclusive", p)
+		}
+		if r.Timeout < time.Second {
+			add("%s.timeout: must be at least 1s", p)
+		}
+		if r.PageSize < 1 || r.PageSize > 10000 {
+			add("%s.pageSize: must be in 1..10000", p)
+		}
+	}
+	switch c.Log.Level {
+	case "debug", "info", "warn", "error":
+	default:
+		add("log.level: must be debug|info|warn|error")
+	}
+	switch c.Log.Format {
+	case "text", "json":
+	default:
+		add("log.format: must be text|json")
+	}
+	switch c.UI.Theme {
+	case "auto", "light", "dark":
+	default:
+		add("ui.theme: must be auto|light|dark")
+	}
+	if c.Watch.Interval < 200*time.Millisecond {
+		add("watch.interval: must be at least 200ms")
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("invalid configuration:\n  - %s", strings.Join(errs, "\n  - "))
+	}
+	return nil
+}
+
+// Registry возвращает реестр по имени; пустое имя — первый в списке.
+func (c *Config) Registry(name string) (*Registry, bool) {
+	if len(c.Registries) == 0 {
+		return nil, false
+	}
+	if name == "" {
+		return &c.Registries[0], true
+	}
+	for i := range c.Registries {
+		if c.Registries[i].Name == name {
+			return &c.Registries[i], true
+		}
+	}
+	return nil, false
+}
+
+// IsLoopback — слушает ли сервер только loopback-интерфейс.
+func (s Server) IsLoopback() bool {
+	host, _, err := net.SplitHostPort(s.Listen)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}

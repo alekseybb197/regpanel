@@ -1,0 +1,125 @@
+# Docker Registry с regpanel в качестве сайдкара (один Pod, общий localhost).
+# Применение:
+#   kubectl create namespace registry
+#   kubectl -n registry create secret generic regpanel-auth \
+#     --from-literal=admin-password-hash="$(printf '%s' 'S3cret!' | regpanel hash-password)"
+#   kubectl -n registry apply -f registry-with-regpanel.yaml
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: regpanel
+data:
+  00-server.yaml: |
+    server:
+      listen: 0.0.0.0:8443
+      tls:
+        enabled: true          # самоподписанный; для публичного доступа — Ingress/cert-manager
+        selfSigned:
+          hosts: [localhost, 127.0.0.1, regpanel.registry.svc, regpanel.registry.svc.cluster.local]
+      auth:
+        basic:
+          enabled: true
+          users:
+            - username: admin
+              passwordHash: ${REGPANEL_ADMIN_HASH}
+      tempDir: /var/tmp/regpanel
+      maxUploadSize: 8GiB
+    log:
+      format: json
+  10-registries.yaml: |
+    registries:
+      - name: in-cluster
+        url: http://localhost:5000
+        pullHost: registry.example.com
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: registry-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 50Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: registry
+  labels: {app.kubernetes.io/name: registry}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: registry}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: registry}
+    spec:
+      securityContext:
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: registry
+          image: registry:2
+          ports: [{name: registry, containerPort: 5000}]
+          env:
+            - {name: REGISTRY_STORAGE_DELETE_ENABLED, value: "true"}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/registry}
+          readinessProbe:
+            httpGet: {path: /v2/, port: registry}
+        - name: regpanel
+          image: ghcr.io/alekseybb197/regpanel:latest
+          args: ["serve"]
+          ports: [{name: panel, containerPort: 8443}]
+          env:
+            - {name: REGPANEL_CONFIG, value: /etc/regpanel}
+            - {name: TMPDIR, value: /var/tmp/regpanel}
+            - name: REGPANEL_ADMIN_HASH
+              valueFrom: {secretKeyRef: {name: regpanel-auth, key: admin-password-hash}}
+          volumeMounts:
+            # Каталог ConfigMap монтируется целиком (без subPath): kubelet атомарно
+            # подменяет symlink ..data, regpanel видит изменение и применяет его.
+            - {name: config, mountPath: /etc/regpanel, readOnly: true}
+            - {name: tmp, mountPath: /var/tmp/regpanel}
+          readinessProbe:
+            httpGet: {path: /readyz, port: panel, scheme: HTTPS}
+          livenessProbe:
+            httpGet: {path: /healthz, port: panel, scheme: HTTPS}
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: registry-data}
+        - name: config
+          configMap: {name: regpanel}
+        - name: tmp
+          emptyDir: {sizeLimit: 20Gi}   # архивы загружаемых образов
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: registry
+spec:
+  selector: {app.kubernetes.io/name: registry}
+  ports:
+    - {name: registry, port: 5000, targetPort: registry}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: regpanel
+spec:
+  selector: {app.kubernetes.io/name: registry}
+  ports:
+    - {name: panel, port: 443, targetPort: panel}

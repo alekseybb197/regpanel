@@ -1,0 +1,41 @@
+# Локальный стенд: настоящий Docker Registry + regpanel сайдкаром + реестр с htpasswd.
+# Запуск всего сценария: test/stand/run.sh (создаёт секреты, поднимает стенд, гоняет тесты).
+name: regpanel-stand
+
+services:
+  registry:
+    image: registry:2
+    environment:
+      REGISTRY_STORAGE_DELETE_ENABLED: "true"
+    ports:
+      - "127.0.0.1:5000:5000" # реестр
+      - "127.0.0.1:8080:8080" # панель (контейнер regpanel живёт в сетевом namespace реестра)
+
+  # Сайдкар: общий сетевой namespace с реестром, реестр доступен как localhost:5000.
+  regpanel:
+    build:
+      context: ../..
+      args:
+        VERSION: stand
+    image: regpanel:stand
+    network_mode: "service:registry"
+    depends_on:
+      - registry
+    environment:
+      REGPANEL_CONFIG: /etc/regpanel
+    volumes:
+      # Каталог монтируется целиком: добавление/изменение файлов на хосте
+      # подхватывается сервисом без перезапуска (hot-reload).
+      - ./conf.d:/etc/regpanel:ro
+      - ./.secrets:/run/secrets/regpanel:ro
+
+  registry-auth:
+    image: registry:2
+    environment:
+      REGISTRY_AUTH: htpasswd
+      REGISTRY_AUTH_HTPASSWD_REALM: regpanel-stand
+      REGISTRY_AUTH_HTPASSWD_PATH: /auth/htpasswd
+    volumes:
+      - ./.secrets/htpasswd:/auth/htpasswd:ro
+    ports:
+      - "127.0.0.1:5001:5000"

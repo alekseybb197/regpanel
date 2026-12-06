@@ -1,0 +1,13 @@
+# локальные временные файлы и инструменты агента
+tmp/
+venv/
+.claude/
+.DS_Store
+# артефакты сборки
+dist/
+/regpanel
+coverage.out
+*.test
+# секреты стенда
+test/stand/.secrets/
+test/stand/conf.d/99-*.yaml

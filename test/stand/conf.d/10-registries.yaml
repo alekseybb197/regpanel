@@ -1,0 +1,11 @@
+registries:
+  # реестр-«хозяин» сайдкара
+  - name: local
+    url: http://localhost:5000
+    pullHost: localhost:5000
+  # второй реестр с htpasswd — проверка работы с набором реестров
+  - name: secured
+    url: http://registry-auth:5000
+    pullHost: localhost:5001
+    username: stand
+    passwordFile: /run/secrets/regpanel/registry-password

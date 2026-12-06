@@ -1,0 +1,64 @@
+# Changelog
+
+Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии — [SemVer](https://semver.org/lang/ru/).
+
+## [Unreleased]
+
+### Добавлено
+
+- Веб-панель для Docker Registry (Distribution API v2): каталог, теги, манифесты
+  (образы, multi-platform индексы, OCI-артефакты, schema1 — просмотр), конфигурация,
+  слои, история сборки.
+- Выгрузка образа (`.tar`, совместим с `docker load` и OCI Image Layout) с выбором
+  платформы, манифеста, слоя, конфигурации; проверка digest и размера на лету.
+- Загрузка образа из архива `docker save` / OCI layout (`.tar`, `.tar.gz`) с
+  дедупликацией блобов; веб и CLI.
+- Удаление элементов каталога: удаление тега (резолвится в digest через `HEAD`, работает
+  для `registry:2` и `zot`) и удаление манифеста по digest. Веб (контекстное меню с
+  подтверждением), CLI (`delete <repo:tag|repo@digest>`, с подтверждением или `-y`) и
+  HTTP API (`DELETE /api/registries/{reg}/tag`, `/manifest`). При `405` от реестра
+  выводится подсказка о включении `storage.delete.enabled` /
+  `REGISTRY_STORAGE_DELETE_ENABLED=true`. Освобождение диска — задачей сборки мусора
+  реестра.
+- Копирование образа между подключёнными реестрами без промежуточного файла:
+  серверное копирование на стороне панели с сохранением digest, multi-platform
+  индекс целиком или одна платформа (`--platform`). Веб (контекстное меню тега →
+  «Копировать в другой реестр…»), CLI (`copy <src-ref> <dst-repo:tag> --to <реестр>`,
+  `--json`) и HTTP API (`POST /api/registries/{reg}/copy`); уже имеющиеся в приёмнике
+  блобы пропускаются, копирование внутри одного реестра работает как перетегирование.
+- Несколько реестров; Basic/Bearer аутентификация к реестрам, CA, `readOnly`.
+- CLI: `serve`, `registries`, `repos`, `tags`, `manifest`, `config`, `export`, `layer`,
+  `import`, `delete`, `check-config`, `hash-password`, `healthcheck`, `version`.
+- Конфигурация в YAML (файлы и каталоги, слияние, `${ENV}`), горячее применение
+  изменений с откатом, SIGHUP.
+- Доступ к панели: localhost по умолчанию, HTTP Basic (пароль, файл, PBKDF2),
+  лимит неудачных входов, CSRF-защита, CSP; HTTP/HTTPS с собственным или
+  самоподписанным сертификатом.
+- Интерфейс: светлая/тёмная тема, панели списка и сведений, контекстное меню,
+  клавиатурная навигация.
+- Юнит-тесты, fuzz-тест парсера YAML, стенд в docker compose (registry:2 + сайдкар +
+  htpasswd) со стендовыми тестами и проверкой совместимости с Docker.
+- GitHub Actions: CI на PR, релиз по тегу (GoReleaser, multi-arch образ в ghcr.io с
+  SBOM и attestation).
+- Документация: архитектура, конфигурация, развёртывание (systemd, Docker, Compose,
+  Kubernetes), безопасность, тестирование, перенос в GitHub.
+
+### Изменено
+
+- `readOnly: true` теперь запрещает не только загрузку, но и удаление образов
+  (реестр к операции не обращается вовсе).
+- Настроено рабочее окружение разработки: локальное виртуальное окружение `venv/`,
+  снимок Python-зависимостей в `requirements.txt`.
+- Уточнены правила работы агента в `CLAUDE.md`: временные файлы и скрипты — только
+  в `tmp/` проекта, фиксированная рабочая директория, подготовка коммитов без
+  самостоятельного коммита, Python только из `venv/` с обновлением
+  `requirements.txt`, русский язык документации, ведение истории в `CHANGELOG.md`.
+- Документ `docs/github-migration.md` вынесен за пределы репозитория как
+  внутренний/временный; ссылка на него убрана из `README.md`.
+- В «Быстрый старт» `README.md` добавлен пример запуска реестра zot
+  (`ghcr.io/project-zot/zot-*:latest`) рядом с `registry:2`; запуск `registry:2`
+  теперь с `-e REGISTRY_STORAGE_DELETE_ENABLED=true`, чтобы удаление работало из
+  панели, и опубликован на :5001 (порт 5000 часто занят) — то же в
+  `examples/regpanel.yaml` и `deploy/compose`. Добавлена команда освобождения диска
+  `docker exec registry registry garbage-collect /etc/docker/registry/config.yml`.
+- В `.gitignore` добавлены файлы `.DS_Store`.

@@ -1,0 +1,18 @@
+# Конфигурация панели на стенде: сайдкар, HTTPS с самоподписанным сертификатом, basic auth.
+server:
+  listen: 0.0.0.0:8080
+  tls:
+    enabled: true
+    selfSigned:
+      hosts: [localhost, 127.0.0.1]
+  auth:
+    basic:
+      enabled: true
+      users:
+        - username: stand
+          passwordFile: /run/secrets/regpanel/panel-password
+  maxUploadSize: 2GiB
+log:
+  level: debug
+watch:
+  interval: 1s
