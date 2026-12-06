@@ -1,0 +1,8 @@
+.git
+.github
+tmp
+dist
+docs
+deploy
+test
+*.md

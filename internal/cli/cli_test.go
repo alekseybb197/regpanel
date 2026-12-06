@@ -1,0 +1,252 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/alekseybb197/regpanel/internal/config"
+	"github.com/alekseybb197/regpanel/internal/registry/registrytest"
+)
+
+type result struct {
+	code           int
+	stdout, stderr string
+}
+
+func runCLI(t *testing.T, envs map[string]string, stdin string, args ...string) result {
+	t.Helper()
+	var out, errb bytes.Buffer
+	code := run(context.Background(), args, env{
+		stdin: strings.NewReader(stdin), stdout: &out, stderr: &errb,
+		getenv: func(k string) string { return envs[k] },
+	})
+	return result{code, out.String(), errb.String()}
+}
+
+func TestCLIFlow(t *testing.T) {
+	fr := registrytest.New(registrytest.AuthBasic)
+	defer fr.Close()
+	img := fr.SeedImage("team/app", "v1", "amd64", 2)
+	fr.SeedImage("other", "latest", "amd64", 1)
+	envs := map[string]string{"REGPANEL_USERNAME": fr.Username, "REGPANEL_PASSWORD": fr.Password, "XDG_CONFIG_HOME": t.TempDir()}
+	u := "--url=" + fr.URL()
+
+	if r := runCLI(t, envs, "", u, "repos"); r.code != 0 || r.stdout != "other\nteam/app\n" {
+		t.Fatalf("repos: %+v", r)
+	}
+	r := runCLI(t, envs, "", u, "--json", "tags", "team/app")
+	var tags struct{ Tags []string }
+	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &tags) != nil || tags.Tags[0] != "v1" {
+		t.Fatalf("tags: %+v", r)
+	}
+	if r := runCLI(t, envs, "", u, "manifest", "team/app:v1"); r.code != 0 || strings.TrimSpace(r.stdout) != string(img.Manifest) || !strings.Contains(r.stderr, img.Digest) {
+		t.Fatalf("manifest: %+v", r)
+	}
+	if r := runCLI(t, envs, "", u, "config", "team/app:v1"); r.code != 0 || strings.TrimSpace(r.stdout) != string(img.Config) {
+		t.Fatalf("config: %+v", r)
+	}
+	dir := t.TempDir()
+	tarPath := filepath.Join(dir, "app.tar")
+	if r := runCLI(t, envs, "", u, "export", "team/app:v1", "-o", tarPath); r.code != 0 || !strings.Contains(r.stderr, "exported "+img.Digest) {
+		t.Fatalf("export: %+v", r)
+	}
+	if r := runCLI(t, envs, "", u, "import", tarPath, "copy/app:v2", "-q"); r.code != 0 || !strings.Contains(r.stdout, "copy/app:v2@"+img.Digest) {
+		t.Fatalf("import: %+v", r)
+	}
+	if _, ok := fr.HasTag("copy/app", "v2"); !ok {
+		t.Fatal("tag not created")
+	}
+	var im struct{ Layers []struct{ Digest string } }
+	_ = json.Unmarshal(img.Manifest, &im)
+	layerPath := filepath.Join(dir, "layer.tgz")
+	if r := runCLI(t, envs, "", u, "layer", "team/app@"+im.Layers[0].Digest, "-o", layerPath); r.code != 0 {
+		t.Fatalf("layer: %+v", r)
+	}
+	if b, _ := os.ReadFile(layerPath); !bytes.Equal(b, img.Layers[0]) {
+		t.Fatal("layer content mismatch")
+	}
+	// Ошибки: неверный пароль, несуществующий тег, неверные аргументы.
+	bad := map[string]string{"REGPANEL_USERNAME": "user", "REGPANEL_PASSWORD": "nope", "XDG_CONFIG_HOME": envs["XDG_CONFIG_HOME"]}
+	if r := runCLI(t, bad, "", u, "repos"); r.code != 1 || !strings.Contains(r.stderr, "401") {
+		t.Fatalf("bad creds: %+v", r)
+	}
+	if r := runCLI(t, envs, "", u, "manifest", "team/app:nope"); r.code != 1 {
+		t.Fatalf("missing tag: %+v", r)
+	}
+	if r := runCLI(t, envs, "", u, "export", "team/app:v1"); r.code != 2 {
+		t.Fatalf("export without -o must be usage error: %+v", r)
+	}
+	if r := runCLI(t, envs, "", u, "import", tarPath, "copy/app@sha256:"+strings.Repeat("a", 64)); r.code != 2 {
+		t.Fatalf("import to digest must be usage error: %+v", r)
+	}
+	// Неполные/битые файлы не остаются после ошибки выгрузки.
+	if r := runCLI(t, envs, "", u, "export", "team/app:nope", "-o", filepath.Join(dir, "x.tar")); r.code != 1 {
+		t.Fatalf("export missing: %+v", r)
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".part-") || e.Name() == "x.tar" {
+			t.Fatalf("leftover file %s", e.Name())
+		}
+	}
+}
+
+func TestCLIDelete(t *testing.T) {
+	fr := registrytest.New(registrytest.AuthNone)
+	defer fr.Close()
+	img := fr.SeedImage("app", "v1", "amd64", 1)
+	fr.SeedImage("app", "v2", "amd64", 1)
+	envs := map[string]string{"XDG_CONFIG_HOME": t.TempDir()}
+	u := "--url=" + fr.URL()
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "regpanel.yaml")
+	_ = os.WriteFile(cfg, []byte("registries:\n- name: ro\n  url: "+fr.URL()+"\n  readOnly: true\n"), 0o600)
+
+	// Отказ без подтверждения (пустой stdin) — тег остаётся.
+	if r := runCLI(t, envs, "", u, "delete", "app:v1"); r.code != 2 || !strings.Contains(r.stderr, "отменено") {
+		t.Fatalf("unconfirmed delete must abort: %+v", r)
+	}
+	if _, ok := fr.HasTag("app", "v1"); !ok {
+		t.Fatal("tag removed without confirmation")
+	}
+	// Подтверждение словом "yes".
+	if r := runCLI(t, envs, "yes\n", u, "delete", "app:v1"); r.code != 0 || !strings.Contains(r.stdout, "deleted") || !strings.Contains(r.stdout, img.Digest) {
+		t.Fatalf("delete by tag: %+v", r)
+	}
+	if _, ok := fr.HasTag("app", "v1"); ok {
+		t.Fatal("tag v1 still present")
+	}
+	// -y и --json для удаления по digest.
+	dg2, _ := fr.HasTag("app", "v2")
+	r := runCLI(t, envs, "", u, "--json", "delete", "app@"+dg2, "-y")
+	var res struct {
+		Digest  string `json:"digest"`
+		Deleted bool   `json:"deleted"`
+	}
+	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &res) != nil || res.Digest != dg2 || !res.Deleted {
+		t.Fatalf("delete by digest: %+v", r)
+	}
+	// Реестр только для чтения.
+	if r := runCLI(t, map[string]string{"XDG_CONFIG_HOME": dir}, "", "-c", cfg, "delete", "app:v9", "-y"); r.code != 1 || !strings.Contains(r.stderr, "read-only") {
+		t.Fatalf("read-only delete: %+v", r)
+	}
+	// Битая ссылка — ошибка использования.
+	if r := runCLI(t, envs, "", u, "delete", "app"); r.code != 2 {
+		t.Fatalf("reference without tag/digest must be usage error: %+v", r)
+	}
+}
+
+func TestCLIConfigFileAndMisc(t *testing.T) {
+	fr := registrytest.New(registrytest.AuthNone)
+	defer fr.Close()
+	fr.SeedImage("app", "v1", "amd64", 1)
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "regpanel.yaml")
+	_ = os.WriteFile(cfg, []byte("registries:\n- name: one\n  url: "+fr.URL()+"\n- name: two\n  url: "+fr.URL()+"\n  readOnly: true\n"), 0o600)
+	envs := map[string]string{"XDG_CONFIG_HOME": dir}
+
+	if r := runCLI(t, envs, "", "-c", cfg, "check-config"); r.code != 0 || !strings.Contains(r.stdout, "configuration OK") || !strings.Contains(r.stdout, "two") {
+		t.Fatalf("check-config: %+v", r)
+	}
+	if r := runCLI(t, envs, "", "-c", cfg, "registries", "--ping"); r.code != 0 || strings.Count(r.stdout, "ok") != 2 || !strings.Contains(r.stdout, "read-only") {
+		t.Fatalf("registries: %+v", r)
+	}
+	if r := runCLI(t, map[string]string{"REGPANEL_CONFIG": cfg}, "", "-r", "two", "tags", "app"); r.code != 0 || r.stdout != "v1\n" {
+		t.Fatalf("env config + -r: %+v", r)
+	}
+	if r := runCLI(t, envs, "", "-c", cfg, "-r", "zzz", "repos"); r.code != 2 {
+		t.Fatalf("unknown registry: %+v", r)
+	}
+	if r := runCLI(t, envs, "", "-c", cfg, "-r", "two", "import", "/dev/null", "a:b"); r.code != 1 || !strings.Contains(r.stderr, "read-only") {
+		t.Fatalf("read-only import: %+v", r)
+	}
+	if r := runCLI(t, envs, "", "bogus"); r.code != 2 {
+		t.Fatalf("unknown command: %+v", r)
+	}
+	if r := runCLI(t, envs, "", "repos"); r.code != 2 || !strings.Contains(r.stderr, "конфигурация не найдена") {
+		t.Fatalf("no config: %+v", r)
+	}
+	r := runCLI(t, envs, "s3cret\n", "hash-password", "--iterations", "100000")
+	h, err := config.ParsePasswordHash(strings.TrimSpace(r.stdout))
+	if r.code != 0 || err != nil || !h.Verify("s3cret") {
+		t.Fatalf("hash-password: %+v %v", r, err)
+	}
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			_, _ = w.Write([]byte("ok"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer hs.Close()
+	if r := runCLI(t, envs, "", "healthcheck", "--url", hs.URL+"/healthz"); r.code != 0 {
+		t.Fatalf("healthcheck: %+v", r)
+	}
+	if r := runCLI(t, envs, "", "healthcheck", "--url", hs.URL+"/nope"); r.code != 1 {
+		t.Fatalf("healthcheck failure: %+v", r)
+	}
+	if r := runCLI(t, envs, "", "version"); r.code != 0 || !strings.HasPrefix(r.stdout, "regpanel ") {
+		t.Fatalf("version: %+v", r)
+	}
+}
+
+func TestCLICopy(t *testing.T) {
+	a := registrytest.New(registrytest.AuthNone)
+	defer a.Close()
+	b := registrytest.New(registrytest.AuthNone)
+	defer b.Close()
+	img := a.SeedImage("team/app", "v1", "amd64", 2)
+
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "regpanel.yaml")
+	_ = os.WriteFile(cfg, []byte("registries:\n- name: one\n  url: "+a.URL()+"\n- name: two\n  url: "+b.URL()+"\n"), 0o600)
+	envs := map[string]string{"XDG_CONFIG_HOME": dir}
+
+	// Успешное копирование в другой реестр.
+	r := runCLI(t, envs, "", "-c", cfg, "copy", "team/app:v1", "mirror/app:stable", "--to", "two", "-q")
+	if r.code != 0 || !strings.Contains(r.stdout, "copied") {
+		t.Fatalf("copy: %+v", r)
+	}
+	if dg, ok := b.HasTag("mirror/app", "stable"); !ok || dg != img.Digest {
+		t.Fatalf("target tag: %s %v", dg, ok)
+	}
+
+	// JSON-вывод.
+	r = runCLI(t, envs, "", "-c", cfg, "--json", "copy", "team/app:v1", "mirror/app:v1", "--to", "two", "-q")
+	var res struct {
+		Digest       string `json:"digest"`
+		Target       string `json:"target"`
+		BlobsPushed  int    `json:"blobsPushed"`
+		BlobsSkipped int    `json:"blobsSkipped"`
+	}
+	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &res) != nil || res.Digest != img.Digest || res.BlobsPushed != 0 {
+		t.Fatalf("copy json: %+v %s", r, r.stdout)
+	}
+
+	// Приёмник только для чтения: readOnly задаётся в конфигурации.
+	cfgRO := filepath.Join(dir, "ro.yaml")
+	_ = os.WriteFile(cfgRO, []byte("registries:\n- name: one\n  url: "+a.URL()+"\n- name: two\n  url: "+b.URL()+"\n  readOnly: true\n"), 0o600)
+	if r := runCLI(t, envs, "", "-c", cfgRO, "copy", "team/app:v1", "x:y", "--to", "two", "-q"); r.code != 1 || !strings.Contains(r.stderr, "read-only") {
+		t.Fatalf("read-only target: %+v", r)
+	}
+
+	// Неизвестный приёмник.
+	if r := runCLI(t, envs, "", "-c", cfg, "copy", "team/app:v1", "x:y", "--to", "nope", "-q"); r.code != 2 {
+		t.Fatalf("unknown target: %+v", r)
+	}
+	// Источник без тега и digest.
+	if r := runCLI(t, envs, "", "-c", cfg, "copy", "team/app", "x:y", "--to", "two", "-q"); r.code != 2 {
+		t.Fatalf("bad source ref: %+v", r)
+	}
+	// Приёмник по digest недопустим.
+	if r := runCLI(t, envs, "", "-c", cfg, "copy", "team/app:v1", "x@"+img.Digest, "--to", "two", "-q"); r.code != 2 {
+		t.Fatalf("digest target: %+v", r)
+	}
+}

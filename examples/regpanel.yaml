@@ -1,0 +1,67 @@
+# Полный пример конфигурации regpanel со значениями по умолчанию.
+# Настройки можно разносить по нескольким файлам (-c a.yaml -c b.yaml или -c conf.d/):
+# отображения сливаются, списки registries и server.auth.basic.users объединяются.
+# Строки поддерживают ${ENV} и ${ENV:-по_умолчанию}; "$$" — литерал "$".
+
+server:
+  # По умолчанию только localhost. Для сайдкара/контейнера: 0.0.0.0:8080 + auth.
+  listen: 127.0.0.1:8080
+
+  tls:
+    enabled: false              # true без certFile/keyFile → самоподписанный сертификат
+    certFile: ""                # PEM-сертификат (цепочка), перечитывается при изменении
+    keyFile: ""
+    selfSigned:
+      hosts: []                 # SAN; по умолчанию localhost, 127.0.0.1, ::1, hostname
+      cacheDir: ""              # где хранить сертификат между перезапусками (пусто — в памяти)
+      validFor: 8760h
+
+  auth:
+    basic:
+      enabled: false
+      realm: regpanel
+      users: []
+      # - username: admin
+      #   passwordHash: "pbkdf2-sha256$600000$..."   # regpanel hash-password
+      # - username: ops
+      #   passwordFile: /run/secrets/regpanel-ops     # содержимое файла = пароль
+      # - username: dev
+      #   password: ${REGPANEL_DEV_PASSWORD}          # открытый пароль (не рекомендуется)
+
+  maxUploadSize: 10GiB          # предел размера загружаемого архива
+  tempDir: ""                   # каталог временных файлов загрузки (по умолчанию $TMPDIR)
+  readHeaderTimeout: 10s
+  idleTimeout: 120s
+  shutdownTimeout: 15s
+  trustProxyHeaders: false      # true — брать IP клиента из X-Forwarded-For (за reverse proxy)
+
+registries:
+  - name: local                 # [a-zA-Z0-9._-], уникально
+    url: http://localhost:5001
+    # pullHost: registry.example.com   # хост для pull-команд и тегов при выгрузке
+    # username: reader
+    # passwordFile: /run/secrets/registry-password
+    # token: ""                 # статический bearer (альтернатива username/password)
+    # insecure: false           # не проверять TLS реестра (только для стендов!)
+    # caFile: /etc/ssl/private-ca.pem
+    # timeout: 60s
+    # pageSize: 500
+    # readOnly: false           # запретить загрузку и удаление образов
+
+  # - name: harbor
+  #   url: https://harbor.example.com
+  #   username: robot$panel
+  #   password: ${HARBOR_ROBOT_TOKEN}
+  #   readOnly: true
+
+log:
+  level: info                   # debug | info | warn | error
+  format: text                  # text | json
+
+ui:
+  title: regpanel
+  theme: auto                   # auto | light | dark — по умолчанию для новых пользователей
+
+watch:
+  enabled: true                 # перечитывать файлы при изменении
+  interval: 2s
