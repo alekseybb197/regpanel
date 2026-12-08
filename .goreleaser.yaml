@@ -14,7 +14,7 @@ builds:
       - -trimpath
     ldflags:
       - -s -w
-      - -X github.com/alekseybb197/regpanel/internal/version.Version={{ .Version }}
+      - -X github.com/alekseybb197/regpanel/internal/version.Version=v{{ .Version }}
       - -X github.com/alekseybb197/regpanel/internal/version.Commit={{ .ShortCommit }}
       - -X github.com/alekseybb197/regpanel/internal/version.Date={{ .Date }}
     mod_timestamp: "{{ .CommitTimestamp }}"

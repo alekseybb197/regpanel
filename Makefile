@@ -1,7 +1,9 @@
 # regpanel — основные цели разработки.
 GO       ?= go
 BIN      ?= tmp/regpanel
-VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+# Версия — из ближайшего semver-тега vX.Y.Z: на теге даёт ровно vX.Y.Z,
+# после тега — vX.Y.Z-N-g<sha> (pre-release semver), при dirty — суффикс -dirty.
+VERSION  ?= $(shell git describe --tags --dirty --match 'v*.*.*' 2>/dev/null || echo v0.0.0)
 COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 DATE     ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 PKG      := github.com/alekseybb197/regpanel/internal/version
