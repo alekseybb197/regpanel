@@ -41,14 +41,14 @@ docker run -d -p 5001:5000 --name registry \
 docker run -d --name my-zot -p 5002:5000 ghcr.io/project-zot/zot-linux-arm64:latest
 
 # сборка (Go ≥ 1.24) — или скачайте бинарь со страницы Releases
-make build                      # → tmp/regpanel
+make build                      # → bin/regpanel
 
 # панель на http://127.0.0.1:8080 для одного реестра, без файла конфигурации
-tmp/regpanel --url http://localhost:5001 serve      # для distribution
-tmp/regpanel --url http://localhost:5002 serve      # для zot
+bin/regpanel --url http://localhost:5001 serve      # для distribution
+bin/regpanel --url http://localhost:5002 serve      # для zot
 
 # или с конфигурацией
-tmp/regpanel -c examples/regpanel.yaml serve
+bin/regpanel -c examples/regpanel.yaml serve
 ```
 
 Удаление тега/манифеста записи в реестре убирает сразу, но диск освобождает только

@@ -4,6 +4,7 @@ venv/
 .claude/
 .DS_Store
 # артефакты сборки
+bin/
 dist/
 /regpanel
 coverage.out

@@ -1,6 +1,6 @@
 # regpanel — основные цели разработки.
 GO       ?= go
-BIN      ?= tmp/regpanel
+BIN      ?= bin/regpanel
 # Версия — из ближайшего semver-тега vX.Y.Z: на теге даёт ровно vX.Y.Z,
 # после тега — vX.Y.Z-N-g<sha> (pre-release semver), при dirty — суффикс -dirty.
 VERSION  ?= $(shell git describe --tags --dirty --match 'v*.*.*' 2>/dev/null || echo v0.0.0)
@@ -18,8 +18,8 @@ test: ## юнит-тесты с race detector
 	$(GO) test -race -count=1 ./...
 
 cover: ## покрытие
-	$(GO) test -count=1 -coverprofile=tmp/coverage.out ./...
-	$(GO) tool cover -func=tmp/coverage.out | tail -n 1
+	$(GO) test -count=1 -coverprofile=coverage.out ./...
+	$(GO) tool cover -func=coverage.out | tail -n 1
 
 lint: ## gofmt + vet + staticcheck
 	@test -z "$$(gofmt -l . | tee /dev/stderr)"
@@ -45,4 +45,4 @@ snapshot: ## локальная сборка релиза без публика�
 	goreleaser release --snapshot --clean
 
 clean:
-	rm -rf dist tmp/regpanel tmp/coverage.out
+	rm -rf dist bin coverage.out

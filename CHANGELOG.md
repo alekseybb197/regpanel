@@ -49,6 +49,11 @@
 
 ### Изменено
 
+- Бинарь по умолчанию собирается в `bin/regpanel` вместо `tmp/regpanel`: `tmp/` —
+  рабочие файлы агента и не входит в проект, а `bin/` — артефакт сборки, добавлен в
+  `.gitignore` и `.dockerignore`. `make clean` чистит `bin/` и `dist/`, `go build -o`
+  создаёт директорию сам. `make cover` пишет `coverage.out` в корень проекта (а не в
+  отсутствующий на свежем клоне `tmp/`) — как в CI; файл уже в `.gitignore`.
 - Версионирование сборки закреплено за semver: источник версии — аннотированный тег
   `vX.Y.Z` (`git describe --tags --dirty --match 'v*.*.*'` в Makefile, `v{{ .Version }}`
   в ldflags GoReleaser). Точно на теге версия — `vX.Y.Z`, после тега — pre-release

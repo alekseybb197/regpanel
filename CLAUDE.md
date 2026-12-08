@@ -14,9 +14,10 @@ HTTP API и интерфейс — `docs/usage.md`.
 
 ## Команды
 
-- `make build` — бинарь в `tmp/regpanel` (ldflags подставляют версию/коммит/дату).
+- `make build` — бинарь в `bin/regpanel` (ldflags подставляют версию/коммит/дату);
+  `bin/` — артефакт сборки, в git не попадает (`.gitignore`).
 - `make test` — юнит-тесты с `-race -count=1`.
-- `make cover` — покрытие в `tmp/coverage.out`.
+- `make cover` — покрытие в `coverage.out` (в git не попадает).
 - `make lint` — строгий `gofmt -l` (падает при любом неотформатированном файле),
   `go vet ./...` и `go vet -tags e2e ./...`, `staticcheck`.
 - `make fmt` — `gofmt -w cmd internal test`.

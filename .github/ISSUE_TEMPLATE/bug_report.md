@@ -20,7 +20,7 @@ assignees: ''
 1. Реестр: тип и версия (`registry:2`, `zot`, другой) и способ запуска (`docker run …` / compose / Kubernetes).
 2. Команда или действия в панели, например:
    ```bash
-   tmp/regpanel -c regpanel.yaml export team/api:1.4.2 --platform linux/arm64 -o api.tar
+   bin/regpanel -c regpanel.yaml export team/api:1.4.2 --platform linux/arm64 -o api.tar
    ```
 3. Что видно вместо результата (вывод CLI, код ответа API, поведение интерфейса).
 4. Воспроизводится ли стабильно; при каком размере образа / количестве слоёв.

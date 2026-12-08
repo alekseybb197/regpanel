@@ -71,7 +71,7 @@ git checkout -b docs/clarify-tls-selfsigned
 make fmt      # gofmt -w cmd internal test
 make lint     # gofmt -l, go vet ./... и -tags e2e, staticcheck
 make test     # go test -race -count=1 ./...
-make build    # бинарь в tmp/regpanel
+make build    # бинарь в bin/regpanel (bin/ — артефакт сборки, вне git)
 node --check internal/server/web/app.js   # синтаксис UI
 ```
 
