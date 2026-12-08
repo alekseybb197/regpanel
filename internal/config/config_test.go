@@ -32,6 +32,21 @@ func TestDefaults(t *testing.T) {
 	if !c.Watch.IsEnabled() || c.Server.MaxUploadSize != DefaultMaxUpload {
 		t.Fatal("watch/upload defaults")
 	}
+	if c.UI.Theme != "auto" {
+		t.Fatalf("ui.theme default = %q, want auto", c.UI.Theme)
+	}
+}
+
+func TestUITheme(t *testing.T) {
+	for _, want := range []string{"auto", "light", "dark"} {
+		l, err := LoadBytes([]byte("ui: {theme: " + want + "}\n"))
+		if err != nil {
+			t.Fatalf("theme %q: %v", want, err)
+		}
+		if l.Config.UI.Theme != want {
+			t.Fatalf("theme = %q, want %q", l.Config.UI.Theme, want)
+		}
+	}
 }
 
 func TestValidation(t *testing.T) {
@@ -48,6 +63,7 @@ func TestValidation(t *testing.T) {
 		"token+user":      "registries:\n- {name: a, url: 'http://x', token: t, username: u}\n",
 		"unknown field":   "server: {lisen: ':80'}\n",
 		"bad level":       "log: {level: trace}\n",
+		"bad theme":       "ui: {theme: neon}\n",
 		"bad size":        "server: {maxUploadSize: 10XB}\n",
 		"watch too often": "watch: {interval: 10ms}\n",
 	}
