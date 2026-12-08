@@ -11,7 +11,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><span class="logo" aria-hidden="true"></span><span id="title">regpanel</span></div>
+    <div class="brand"><span class="logo" aria-hidden="true"><svg viewBox="0 0 32 32" width="18" height="18"><rect class="logo-bg" x="3" y="3" width="26" height="26" rx="6"/><path class="logo-fg" d="M9 11h14M9 16h14M9 21h9"/></svg></span><span id="title">regpanel</span></div>
     <label class="reg-select">
       <span class="status-dot" id="reg-status" title="Состояние реестра"></span>
       <select id="registry" aria-label="Реестр"></select>
@@ -38,7 +38,7 @@
     </section>
   </main>
 
-  <footer class="statusbar"><span id="status-text"></span><span id="version" class="muted"></span></footer>
+  <footer class="statusbar"><span id="version" class="muted" title="Версия regpanel"></span><span id="status-text"></span><span id="user" class="muted"></span></footer>
 
   <div id="ctxmenu" class="ctxmenu hidden" role="menu"></div>
   <div id="toasts" class="toasts" aria-live="polite"></div>

@@ -935,7 +935,8 @@
     const info = state.info;
     document.title = info.title;
     $("#title").textContent = info.title;
-    $("#version").textContent = [info.user && "пользователь: " + info.user, info.version && (/^\d/.test(info.version.replace(/^v/, "")) ? "v" + info.version.replace(/^v/, "") : info.version)].filter(Boolean).join(" · ");
+    $("#version").textContent = info.version ? (/^\d/.test(info.version.replace(/^v/, "")) ? "v" + info.version.replace(/^v/, "") : info.version) : "";
+    $("#user").textContent = info.user ? "пользователь: " + info.user : "";
     if (store.get("theme", null) === null) applyTheme(info.theme);
     const sel = $("#registry");
     sel.textContent = "";
