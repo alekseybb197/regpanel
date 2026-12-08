@@ -67,7 +67,10 @@ flowchart LR
 
 ## CI
 
-`.github/workflows/ci.yml` — на каждый PR и push в `main`:
+`.github/workflows/ci.yml` — на каждый PR и push в `main` (кроме изменений только в
+не кодовых файлах — `docs/`, `deploy/`, `examples/`, `test/stand/`, `*.md`, `LICENSE`,
+`.gitignore`, `.dockerignore`, шаблоны `.github`; правки самих workflow фильтром не
+покрываются):
 
 | Job | Содержимое |
 |---|---|
