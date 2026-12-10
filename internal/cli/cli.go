@@ -58,6 +58,8 @@ const usage = `regpanel — веб-панель и CLI для Docker Registry (D
       --url URL         разовый реестр без файла конфигурации (env REGPANEL_URL)
       --insecure        не проверять TLS-сертификат разового реестра
       --json            вывод списков в JSON
+  Глобальные флаги принимаются до и после имени команды; исключение — собственный
+  --url команды healthcheck.
   Учётные данные разового реестра: env REGPANEL_USERNAME, REGPANEL_PASSWORD.
 
 Поиск конфигурации по умолчанию: ./regpanel.yaml, ~/.config/regpanel/config.yaml,
@@ -120,6 +122,19 @@ func run(ctx context.Context, args []string, e env) int {
 		return 2
 	}
 	cmd, cargs := rest[0], rest[1:]
+	cargs, peeled := peelGlobals(cmd, cargs)
+	if len(peeled) > 0 {
+		// stdlib flag разбирает флаги только до первого позиционного аргумента,
+		// поэтому глобальные флаги после команды вычёсываются и применяются
+		// этим же FlagSet повторно (значение после команды перекрывает предкомандное).
+		if err := fs.Parse(peeled); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return 0
+			}
+			return 2
+		}
+		g.configs = cfgs
+	}
 	var err error
 	switch cmd {
 	case "serve":
@@ -174,6 +189,45 @@ func run(ctx context.Context, args []string, e env) int {
 type usageError struct{ msg string }
 
 func (u usageError) Error() string { return u.msg }
+
+// peelGlobals извлекает глобальные флаги из аргументов после имени команды.
+// Известные имена/алиасы глобальных флагов встречаются и среди флагов подкоманд
+// (у healthcheck свой --url), поэтому cmd исключает такие коллизии.
+// Возвращаются только сами флаги; позиционные аргументы остаются на месте.
+func peelGlobals(cmd string, args []string) (rest, peeled []string) {
+	names := map[string]bool{"c": true, "config": true, "r": true, "registry": true, "json": true, "insecure": true}
+	if cmd != "healthcheck" {
+		names["url"] = true
+	}
+	bools := map[string]bool{"json": true, "insecure": true}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		rest0, value, hasValue := strings.Cut(a, "=")
+		if !hasValue {
+			value = ""
+		}
+		name, ok := strings.CutPrefix(rest0, "--")
+		if !ok {
+			name, ok = strings.CutPrefix(rest0, "-")
+		}
+		if !ok || name == "" || strings.HasPrefix(name, "-") || !names[name] {
+			rest = append(rest, a) // позиционный аргумент или флаг подкоманды
+			continue
+		}
+		if value == "" && !bools[name] {
+			if i+1 >= len(args) {
+				rest = append(rest, a) // не хватает значения — ошибка отдастся fs.Parse ниже
+				continue
+			}
+			i++
+			value = args[i]
+			peeled = append(peeled, a, value)
+			continue
+		}
+		peeled = append(peeled, a)
+	}
+	return rest, peeled
+}
 
 func usagef(f string, a ...any) error { return usageError{fmt.Sprintf(f, a...)} }
 

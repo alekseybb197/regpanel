@@ -197,6 +197,64 @@ func TestCLIConfigFileAndMisc(t *testing.T) {
 	}
 }
 
+func TestCLIGlobalFlagsAfterCommand(t *testing.T) {
+	fr := registrytest.New(registrytest.AuthNone)
+	defer fr.Close()
+	fr.SeedImage("app", "v1", "amd64", 1)
+	fr.SeedImage("app", "v2", "amd64", 1)
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "regpanel.yaml")
+	_ = os.WriteFile(cfg, []byte("registries:\n- name: one\n  url: "+fr.URL()+"\n- name: two\n  url: "+fr.URL()+"\n  readOnly: true\n"), 0o600)
+	envs := map[string]string{"XDG_CONFIG_HOME": dir}
+
+	// Глобальные флаги после команды и после позиционных аргументов.
+	if r := runCLI(t, envs, "", "tags", "app", "-c", cfg); r.code != 0 || r.stdout != "v1\nv2\n" {
+		t.Fatalf("tags -c after: %+v", r)
+	}
+	rj := runCLI(t, envs, "", "tags", "app", "--config="+cfg, "--json")
+	var out struct {
+		Tags []string `json:"tags"`
+	}
+	if rj.code != 0 || json.Unmarshal([]byte(rj.stdout), &out) != nil || len(out.Tags) != 2 {
+		t.Fatalf("tags --config= --json: %+v", rj)
+	}
+	// Послекомандный флаг перекрывает предкомандный, --config добавляется.
+	if r := runCLI(t, envs, "", "-r", "two", "tags", "app", "-r", "one", "-c", cfg); r.code != 0 || r.stdout != "v1\nv2\n" {
+		t.Fatalf("override -r: %+v", r)
+	}
+	if r := runCLI(t, envs, "", "-c", cfg, "repos", "--json"); r.code != 0 && strings.Contains(r.stderr, "not defined") {
+		t.Fatalf("repos --json: %+v", r)
+	}
+	// Висячий глобальный флаг без значения — ошибка разбора.
+	if r := runCLI(t, envs, "", "tags", "app", "-c"); r.code != 2 {
+		t.Fatalf("dangling -c: %+v", r)
+	}
+	// Коллизия: собственный --url healthcheck не вычёсывается как глобальный.
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			_, _ = w.Write([]byte("ok"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer hs.Close()
+	if r := runCLI(t, envs, "", "healthcheck", "--url", hs.URL+"/healthz"); r.code != 0 {
+		t.Fatalf("healthcheck own --url: %+v", r)
+	}
+	// Флаг подкоманды (--to) не путается с глобальным (--json вычёсывается, --to остаётся).
+	a := registrytest.New(registrytest.AuthNone)
+	defer a.Close()
+	b := registrytest.New(registrytest.AuthNone)
+	defer b.Close()
+	a.SeedImage("team/app", "v1", "amd64", 1)
+	cfg2 := filepath.Join(dir, "copy.yaml")
+	_ = os.WriteFile(cfg2, []byte("registries:\n- name: one\n  url: "+a.URL()+"\n- name: two\n  url: "+b.URL()+"\n"), 0o600)
+	r := runCLI(t, envs, "", "copy", "team/app:v1", "mirror/app:v1", "--to", "two", "-q", "--json", "-c", cfg2)
+	if r.code != 0 || !strings.Contains(r.stdout, "\"digest\"") {
+		t.Fatalf("copy mixed flags: %+v", r)
+	}
+}
+
 func TestCLICopy(t *testing.T) {
 	a := registrytest.New(registrytest.AuthNone)
 	defer a.Close()
