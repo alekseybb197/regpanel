@@ -67,12 +67,15 @@ flowchart LR
 
 ## CI
 
-`.github/workflows/ci.yml` — на каждый PR и push в `main`:
+`.github/workflows/ci.yml` — на каждый PR и push в `main` (кроме изменений только в
+не кодовых файлах — `docs/`, `deploy/`, `examples/`, `test/stand/`, `*.md`, `LICENSE`,
+`.gitignore`, `.dockerignore`, шаблоны `.github`; правки самих workflow фильтром не
+покрываются):
 
 | Job | Содержимое |
 |---|---|
 | Lint | `gofmt`, `go vet` (включая `-tags e2e`), `staticcheck`, `govulncheck`, синтаксис `app.js` |
-| Unit tests | `go test -race` на Ubuntu и macOS, покрытие в summary, 30 с fuzz парсера |
+| Unit tests | `go test -race` на Ubuntu, покрытие в summary, 30 с fuzz парсера |
 | Cross build | `goreleaser build --snapshot` — все целевые ОС/архитектуры |
 
 `.github/workflows/release.yml` — по тегу `vX.Y.Z`: тот же CI как reusable workflow,

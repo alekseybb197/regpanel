@@ -71,7 +71,7 @@ git checkout -b docs/clarify-tls-selfsigned
 make fmt      # gofmt -w cmd internal test
 make lint     # gofmt -l, go vet ./... и -tags e2e, staticcheck
 make test     # go test -race -count=1 ./...
-make build    # бинарь в tmp/regpanel
+make build    # бинарь в bin/regpanel (bin/ — артефакт сборки, вне git)
 node --check internal/server/web/app.js   # синтаксис UI
 ```
 
@@ -135,6 +135,13 @@ PR открывается в `main` по шаблону `PULL_REQUEST_TEMPLATE.m
 - Обязательные проверки CI включены в branch protection.
 - Merge — **squash**, чтобы история `main` оставалась линейной; message squash-коммита
   начинается с `feat:` / `fix:` / … и содержит номер PR.
+
+### Релизы
+
+Релиз — аннотированный semver-тег `vX.Y.Z` на зелёном `main` (ставит maintainer).
+Версия во всех артефактах берётся из тега; dev-сборки помечаются pre-release и
+`-dirty`. Порядок выпуска и правила semver — [`docs/deployment.md`](docs/deployment.md),
+раздел «Версионирование».
 
 ## Стандарты кода
 

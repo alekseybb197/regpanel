@@ -27,8 +27,32 @@
   `--json`) и HTTP API (`POST /api/registries/{reg}/copy`); уже имеющиеся в приёмнике
   блобы пропускаются, копирование внутри одного реестра работает как перетегирование.
 - Несколько реестров; Basic/Bearer аутентификация к реестрам, CA, `readOnly`.
+- Импорт образа из внешнего реестра, не описанного в конфигурации (Docker Hub,
+  ghcr.io, quay.io, приватный с логином/паролем или токеном): краткие имена Docker Hub
+  (`nginx` → `docker.io/library/nginx`), разовые учётные данные, которые нигде не
+  сохраняются. Веб (кнопка в шапке и пункт контекстного меню «Импорт из внешнего
+  реестра…»), CLI (`pull <ссылка> <dst-repo:tag> --to <реестр>`, `--json`) и HTTP API
+  (`POST /api/registries/{reg}/pull`). Защита от SSRF (`HostGuard`): запрещены
+  loopback, приватные и link-local адреса — и при проверке URL, и при каждом коннекте
+  по резолвнутому IP (защита от DNS-rebinding); исключения —
+  `server.externalRegistries.allowedHosts`, полное разрешение внутренних адресов —
+  `allowPrivate`, отключение функции — `enabled: false`.
+- Прогресс копирования и импорта в веб-панели: живая лента (загруженные и уже
+  имевшиеся блобы, объём, время) и отмена операции (кнопка «Отменить» / `Esc`
+  прерывают запрос, сервер останавливает `CopyImage` по контексту). Реализовано
+  стримингом событий NDJSON: `POST /api/registries/{reg}/copy` и `/pull` с
+  заголовком `Accept: application/x-ndjson` отдают поток
+  `{"stage":"manifest|blob|skip",…}` и финал `done`/`error`; без заголовка —
+  прежний единый JSON-ответ (обратная совместимость). Общий `streamCopy` в
+  `internal/server/handlers.go`.
+- CLI: глобальные флаги (`-c/--config`, `-r/--registry`, `--url`, `--json`,
+  `--insecure`) принимаются и после имени команды
+  (`regpanel pull … --to zot --config regpanel.yaml`); послекомандное значение
+  перекрывает предкомандное, несколько `-c` складываются; исключение — собственный
+  `--url` команды `healthcheck`.
 - CLI: `serve`, `registries`, `repos`, `tags`, `manifest`, `config`, `export`, `layer`,
-  `import`, `delete`, `check-config`, `hash-password`, `healthcheck`, `version`.
+  `import`, `copy`, `pull`, `delete`, `check-config`, `hash-password`, `healthcheck`,
+  `version`.
 - Конфигурация в YAML (файлы и каталоги, слияние, `${ENV}`), горячее применение
   изменений с откатом, SIGHUP.
 - Доступ к панели: localhost по умолчанию, HTTP Basic (пароль, файл, PBKDF2),
@@ -49,8 +73,31 @@
 
 ### Изменено
 
+- В нижней строке панели версия regpanel перенесена в левый угол (моноширинным
+  шрифтом), имя пользователя — вправо; версия берётся из `/api/info` (`vX.Y.Z` из тега).
+  Обновлён раздел «Интерфейс» в `docs/usage.md`.
+- Бинарь по умолчанию собирается в `bin/regpanel` вместо `tmp/regpanel`: `tmp/` —
+  рабочие файлы агента и не входит в проект, а `bin/` — артефакт сборки, добавлен в
+  `.gitignore` и `.dockerignore`. `make clean` чистит `bin/` и `dist/`, `go build -o`
+  создаёт директорию сам. `make cover` пишет `coverage.out` в корень проекта (а не в
+  отсутствующий на свежем клоне `tmp/`) — как в CI; файл уже в `.gitignore`.
+- Версионирование сборки закреплено за semver: источник версии — аннотированный тег
+  `vX.Y.Z` (`git describe --tags --dirty --match 'v*.*.*'` в Makefile, `v{{ .Version }}`
+  в ldflags GoReleaser). Точно на теге версия — `vX.Y.Z`, после тега — pre-release
+  `vX.Y.Z-N-g<sha>`, при незакоммиченных правках — суффикс `-dirty`; пока тегов нет —
+  `v0.0.0`. Вывод `regpanel version` вместо SHA вроде `b986d10-dirty` показывает semver;
+  те же значения попадают в архивы GoReleaser и контейнерный образ. Добавлен раздел
+  «Версионирование» в `docs/deployment.md` и порядок выпуска релиза.
 - Job `Stand tests` удалён из CI — стендовые проверки остаются только локальными
   (`make e2e`).
+- Unit-тесты в CI больше не запускаются на `macos-latest` — только `ubuntu-latest`.
+  macOS-раннер нестабилен (гоны `go test -race` периодически падают/зависают без
+  отношения к коду), из-за чего блокировал слияние PR. Матрица ОС убрана, лишние
+  условия `if: matrix.os` сняты.
+- CI не запускается, если PR/push в `main` меняет только не кодовые файлы
+  (`docs/`, `deploy/`, `examples/`, `test/stand/`, `*.md`, `LICENSE`,
+  `.gitignore`, `.dockerignore`, шаблоны `.github`) — `paths-ignore` в триггерах.
+  Правки самих workflow фильтром не покрываются: CI их проверяет.
 - `readOnly: true` теперь запрещает не только загрузку, но и удаление образов
   (реестр к операции не обращается вовсе).
 - Настроено рабочее окружение разработки: локальное виртуальное окружение `venv/`,

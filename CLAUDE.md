@@ -14,9 +14,10 @@ HTTP API и интерфейс — `docs/usage.md`.
 
 ## Команды
 
-- `make build` — бинарь в `tmp/regpanel` (ldflags подставляют версию/коммит/дату).
+- `make build` — бинарь в `bin/regpanel` (ldflags подставляют версию/коммит/дату);
+  `bin/` — артефакт сборки, в git не попадает (`.gitignore`).
 - `make test` — юнит-тесты с `-race -count=1`.
-- `make cover` — покрытие в `tmp/coverage.out`.
+- `make cover` — покрытие в `coverage.out` (в git не попадает).
 - `make lint` — строгий `gofmt -l` (падает при любом неотформатированном файле),
   `go vet ./...` и `go vet -tags e2e ./...`, `staticcheck`.
 - `make fmt` — `gofmt -w cmd internal test`.
@@ -35,9 +36,10 @@ SKIP_DOCKER_LOAD=1 test/stand/run.sh                  # e2e без pull busybox 
 ```
 
 CI (`.github/workflows/ci.yml`): Lint (gofmt, go vet с `-tags e2e`, staticcheck,
-govulncheck, синтаксис `app.js`), Unit tests (Ubuntu + macOS, fuzz), Cross build
-(goreleaser snapshot). Релиз — по тегу `vX.Y.Z`
-(`.github/workflows/release.yml`).
+govulncheck, синтаксис `app.js`), Unit tests (Ubuntu, fuzz), Cross build
+(goreleaser snapshot). Не запускается при изменениях только в не кодовых файлах
+(`docs/`, `deploy/`, `examples/`, `test/stand/`, `*.md`, шаблоны `.github`). Релиз —
+по тегу `vX.Y.Z` (`.github/workflows/release.yml`).
 
 ## Архитектура (big picture)
 

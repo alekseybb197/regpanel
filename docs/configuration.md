@@ -60,6 +60,9 @@
 | `idleTimeout` | `120s` | keep-alive |
 | `shutdownTimeout` | `15s` | graceful shutdown и смена листенера |
 | `trustProxyHeaders` | `false` | IP клиента из `X-Forwarded-For` (для лимита попыток входа и логов) |
+| `externalRegistries.enabled` | `true` | разрешить импорт образов из внешних реестров (Web/API `pull`, CLI `pull`) |
+| `externalRegistries.allowPrivate` | `false` | разрешить источники на loopback, приватных (RFC1918/ULA) и link-local адресах |
+| `externalRegistries.allowedHosts[]` | — | исключения SSRF-щита: хосты `host[:port]`, внутренние адреса им разрешены (порт в списке не учитывается) |
 
 Пароль для `passwordHash`:
 
@@ -101,6 +104,7 @@ read -rs P && printf '%s' "$P" | regpanel hash-password   # pbkdf2-sha256$600000
 | пользователи, `auth.basic.enabled` | сразу |
 | сертификат/ключ (содержимое файлов) | сразу, через `GetCertificate`, без разрыва соединений |
 | `log.level` | сразу |
+| `server.externalRegistries` | сразу — эндпоинт `pull` проверяет щит при каждом запросе; креды источника в конфиг не записываются |
 | `listen`, `tls.enabled` | graceful перезапуск листенера; если новый адрес занят — откат на прежний |
 | `log.format`, `watch.enabled` | требуют перезапуска процесса |
 | невалидный YAML / ошибка валидации / нет файла секрета | изменение **не применяется**, в журнале `config reload failed`, работает прежняя конфигурация |

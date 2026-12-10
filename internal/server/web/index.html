@@ -11,7 +11,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><span class="logo" aria-hidden="true"></span><span id="title">regpanel</span></div>
+    <div class="brand"><span class="logo" aria-hidden="true"><svg viewBox="0 0 32 32" width="18" height="18"><rect class="logo-bg" x="3" y="3" width="26" height="26" rx="6"/><path class="logo-fg" d="M9 11h14M9 16h14M9 21h9"/></svg></span><span id="title">regpanel</span></div>
     <label class="reg-select">
       <span class="status-dot" id="reg-status" title="Состояние реестра"></span>
       <select id="registry" aria-label="Реестр"></select>
@@ -20,6 +20,7 @@
     <div class="actions">
       <button id="btn-refresh" class="icon-btn" title="Обновить каталог (R)" aria-label="Обновить"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
       <button id="btn-upload" class="icon-btn" title="Загрузить образ (U)" aria-label="Загрузить образ"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="m6 10 6-6 6 6"/><path d="M4 20h16"/></svg></button>
+      <button id="btn-pull" class="icon-btn" title="Импорт из внешнего реестра (I)" aria-label="Импорт из внешнего реестра"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 18a4 4 0 0 0 0-8 6 6 0 0 0-11.3-1.8A4.5 4.5 0 0 0 6 17h1"/><path d="M12 12v9"/><path d="m8 17 4 4 4-4"/></svg></button>
       <button id="btn-theme" class="icon-btn" title="Тема" aria-label="Переключить тему"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g class="ti ti-auto"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></g><g class="ti ti-light"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></g><g class="ti ti-dark"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></g></svg></button>
     </div>
   </header>
@@ -38,7 +39,7 @@
     </section>
   </main>
 
-  <footer class="statusbar"><span id="status-text"></span><span id="version" class="muted"></span></footer>
+  <footer class="statusbar"><span id="version" class="muted" title="Версия regpanel"></span><span id="status-text"></span><span id="user" class="muted"></span></footer>
 
   <div id="ctxmenu" class="ctxmenu hidden" role="menu"></div>
   <div id="toasts" class="toasts" aria-live="polite"></div>
@@ -80,10 +81,41 @@
         <label>Тег <input id="copy-tag" type="text" required placeholder="latest" spellcheck="false" autocomplete="off"></label>
       </div>
       <label>Только платформа <input id="copy-platform" type="text" placeholder="linux/amd64 (пусто — весь индекс)" spellcheck="false" autocomplete="off"></label>
+      <progress id="copy-progress" class="hidden"></progress>
       <div id="copy-message" class="small"></div>
       <div class="dialog-actions">
         <button type="button" id="copy-cancel" class="btn">Отмена</button>
         <button type="submit" id="copy-submit" class="btn primary">Копировать</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="pull-dialog" class="dialog">
+    <form id="pull-form" method="dialog">
+      <h2>Импорт из внешнего реестра</h2>
+      <p class="muted small">Загрузка образа из реестра вне конфигурации: Docker Hub, ghcr.io, quay.io или приватный.
+        Краткие имена понимаются как Docker Hub (<code>nginx</code> → <code>docker.io/library/nginx</code>).
+        Учётные данные вводятся разово и не сохраняются.</p>
+      <label>Источник <input id="pull-source" type="text" required placeholder="nginx:1.25 / ghcr.io/owner/app:1 / https://host/repo:tag" spellcheck="false" autocomplete="off"></label>
+      <div class="row">
+        <label class="grow">Репозиторий <input id="pull-repo" type="text" required placeholder="team/app" spellcheck="false" autocomplete="off"></label>
+        <label>Тег <input id="pull-tag" type="text" placeholder="latest (по умолчанию — тег источника)" spellcheck="false" autocomplete="off"></label>
+      </div>
+      <details class="small">
+        <summary>Учётные данные и дополнительно</summary>
+        <div class="row">
+          <label class="grow">Пользователь <input id="pull-username" type="text" autocomplete="off" spellcheck="false"></label>
+          <label>Пароль <input id="pull-password" type="password" autocomplete="new-password"></label>
+        </div>
+        <label>Токен (вместо пользователя/пароля) <input id="pull-token" type="password" autocomplete="off"></label>
+        <label>Только платформа <input id="pull-platform" type="text" placeholder="linux/amd64 (пусто — весь индекс)" spellcheck="false" autocomplete="off"></label>
+        <label class="check"><input id="pull-insecure" type="checkbox"> не проверять TLS-сертификат источника</label>
+      </details>
+      <progress id="pull-progress" class="hidden"></progress>
+      <div id="pull-message" class="small"></div>
+      <div class="dialog-actions">
+        <button type="button" id="pull-cancel" class="btn">Отмена</button>
+        <button type="submit" id="pull-submit" class="btn primary">Импортировать</button>
       </div>
     </form>
   </dialog>

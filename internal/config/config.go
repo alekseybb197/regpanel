@@ -34,7 +34,25 @@ type Server struct {
 	ShutdownTimeout   time.Duration `yaml:"shutdownTimeout"`
 	// TrustProxyHeaders — доверять X-Forwarded-For при логировании и лимитах (за reverse proxy).
 	TrustProxyHeaders bool `yaml:"trustProxyHeaders"`
+	// ExternalRegistries — импорт образов из внешних реестров (команда pull).
+	ExternalRegistries ExternalRegistries `yaml:"externalRegistries"`
 }
+
+// ExternalRegistries — политика импорта образов из произвольных внешних
+// реестров (публичных и приватных). Учётные данные источников вводятся разово
+// и не сохраняются.
+type ExternalRegistries struct {
+	// Enabled разрешает операцию pull (по умолчанию true).
+	Enabled *bool `yaml:"enabled"`
+	// AllowPrivate разрешает loopback, приватные и link-local адреса источников.
+	AllowPrivate bool `yaml:"allowPrivate"`
+	// AllowedHosts — исключения: хосты источников вида host[:port], которым
+	// разрешены внутренние адреса (порт не учитывается).
+	AllowedHosts []string `yaml:"allowedHosts"`
+}
+
+// IsEnabled сообщает, разрешён ли импорт из внешних реестров (по умолчанию да).
+func (e ExternalRegistries) IsEnabled() bool { return e.Enabled == nil || *e.Enabled }
 
 // TLS — настройки HTTPS. Enabled без certFile/keyFile = самоподписанный сертификат.
 type TLS struct {
@@ -333,6 +351,22 @@ func (c *Config) Validate() error {
 	case "auto", "light", "dark":
 	default:
 		add("ui.theme: must be auto|light|dark")
+	}
+	seenHosts := map[string]bool{}
+	for i, h := range c.Server.ExternalRegistries.AllowedHosts {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h == "" || strings.ContainsAny(h, " /@") {
+			add("server.externalRegistries.allowedHosts[%d]: invalid host %q", i, h)
+			continue
+		}
+		if strings.Count(h, ":") > 1 {
+			add("server.externalRegistries.allowedHosts[%d]: IPv6 must be in brackets", i, h)
+			continue
+		}
+		if seenHosts[h] {
+			add("server.externalRegistries.allowedHosts[%d]: duplicate %q", i, h)
+		}
+		seenHosts[h] = true
 	}
 	if c.Watch.Interval < 200*time.Millisecond {
 		add("watch.interval: must be at least 200ms")

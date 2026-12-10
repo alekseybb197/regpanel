@@ -33,6 +33,39 @@ sha256sum -c --ignore-missing checksums.txt
 gh attestation verify oci://ghcr.io/alekseybb197/regpanel:1.0.0 --owner alekseybb197
 ```
 
+## Версионирование
+
+Источник версии — **аннотированный semver-тег `vX.Y.Z`** в `main`. Все три канала
+сборки берут её оттуда и согласованы:
+
+| Канал | Источник | Пример вывода `regpanel version` |
+|---|---|---|
+| `make build` / `make docker` | `git describe --tags --dirty --match 'v*.*.*'` | `v0.0.2` точно на теге; `v0.0.2-3-g1e44f98` после тега; суффикс `-dirty` при незакоммиченных правках |
+| Бинарии GitHub Release (GoReleaser) | тег (`v{{ .Version }}` в ldflags) | `v0.0.2` |
+| Контейнер | тег (`github.ref_name` в build-arg) | `v0.0.2` (сам docker-тег — `0.0.2`, без `v`) |
+
+- Официальный артефакт всегда `vX.Y.Z` ровно: GoReleaser в релиз-режиме отказывается
+  собирать из грязного дерева, а тег ставится на зелёный `main`.
+- Dev-сборки после тега помечаются semver pre-release (`v0.0.2-3-g1e44f98`), dirty —
+  суффиксом `-dirty`: такие сборки нельзя выдать за релиз.
+- Пока тегов нет (либо команда git недоступна), версия — нулевая: `v0.0.0`.
+
+### Выпуск релиза
+
+```bash
+# 1. Зафиксировать версию в CHANGELOG.md: [Unreleased] -> [X.Y.Z] - <дата>,
+#    затем добавить новый пустый раздел [Unreleased].
+# 2. На зелёном main:
+git tag -a v0.0.2 -m "v0.0.2"
+git push origin v0.0.2          # запускает .github/workflows/release.yml
+# 3. Проверить: бинарии и checksums в GitHub Releases, ghcr.io/alekseybb197/regpanel:0.0.2
+git tag -l --sort=-v:refname | head -3
+```
+
+Правило semver: breaking-изменения CLI, HTTP API или формата конфигурации —
+`major`/`minor` по состоянию зрелости (до 1.0 — `minor`), совместимые возможности —
+`minor`, исправления — `patch`. Тег ставит maintainer.
+
 ## 1. Терминальное приложение
 
 ```bash

@@ -548,6 +548,17 @@ func (r *Registry) HasTag(repo, tag string) (string, bool) {
 	return d, ok
 }
 
+// Manifest возвращает сырое содержимое манифеста по тегу.
+func (r *Registry) Manifest(repo, tag string) ([]byte, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d, ok := r.tags[repo][tag]
+	if !ok {
+		return nil, fmt.Errorf("no manifest for %s:%s", repo, tag)
+	}
+	return bytes.Clone(r.manifests[d].raw), nil
+}
+
 // RepoBlobCount — число блобов, связанных с репозиторием.
 func (r *Registry) RepoBlobCount(repo string) int {
 	r.mu.Lock()

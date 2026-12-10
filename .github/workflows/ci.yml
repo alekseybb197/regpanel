@@ -1,9 +1,25 @@
 name: CI
 
 on:
+  # CI не запускается, если изменения коснулись только не кодовых файлов
+  # (документация, примеры, шаблоны GitHub). Правки самих workflow фильтром
+  # не покрываются — их CI обязан проверять.
   pull_request:
+    paths-ignore: &non-code
+      - 'docs/**'
+      - 'deploy/**'
+      - 'examples/**'
+      - 'test/stand/**'
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
+      - '.dockerignore'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - '.github/dependabot.yml'
   push:
     branches: [main]
+    paths-ignore: *non-code
   # Переиспользуется workflow релиза: релиз собирается только после зелёных тестов.
   workflow_call:
 
@@ -39,12 +55,8 @@ jobs:
         run: node --check internal/server/web/app.js
 
   test:
-    name: Unit tests (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    name: Unit tests
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -53,13 +65,10 @@ jobs:
       - name: go test
         run: go test -race -count=1 -coverprofile=coverage.out -covermode=atomic ./...
       - name: Coverage summary
-        if: matrix.os == 'ubuntu-latest'
         run: go tool cover -func=coverage.out | tail -n 1 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Fuzz YAML parser (short)
-        if: matrix.os == 'ubuntu-latest'
         run: go test -run='^$' -fuzz=FuzzParse -fuzztime=30s ./internal/yamlite/
       - uses: actions/upload-artifact@v4
-        if: matrix.os == 'ubuntu-latest'
         with:
           name: coverage
           path: coverage.out

@@ -59,6 +59,15 @@ func (s *Server) routes() http.Handler {
 			writeError(w, status, err.Error())
 		}
 	})
+	mux.HandleFunc("POST /api/registries/{reg}/pull", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.handlePull(w, r); err != nil {
+			status := errorStatus(err)
+			if status >= 500 {
+				s.log.Warn("external image import failed", "path", r.URL.Path, "err", err)
+			}
+			writeError(w, status, err.Error())
+		}
+	})
 	mux.HandleFunc("DELETE /api/registries/{reg}/tag", s.withRegistry(s.handleDeleteTag))
 	mux.HandleFunc("DELETE /api/registries/{reg}/manifest", s.withRegistry(s.handleDeleteManifest))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
@@ -98,6 +107,8 @@ func errorStatus(err error) int {
 		return http.StatusGatewayTimeout
 	case errors.Is(err, errBadRequest):
 		return http.StatusBadRequest
+	case errors.Is(err, errForbidden):
+		return http.StatusForbidden
 	}
 	switch registry.StatusCode(err) {
 	case 0:
@@ -125,10 +136,17 @@ func deleteError(err error) error {
 	return err
 }
 
-var errBadRequest = errors.New("bad request")
+var (
+	errBadRequest = errors.New("bad request")
+	errForbidden  = errors.New("forbidden")
+)
 
 func badRequest(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", errBadRequest, fmt.Sprintf(format, a...))
+}
+
+func forbidden(format string, a ...any) error {
+	return fmt.Errorf("%w: %s", errForbidden, fmt.Sprintf(format, a...))
 }
 
 type regHandler func(w http.ResponseWriter, r *http.Request, c *registry.Client) error
@@ -218,12 +236,13 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		user, _, _ = r.BasicAuth()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"title":         st.cfg.UI.Title,
-		"theme":         st.cfg.UI.Theme,
-		"version":       s.version,
-		"registries":    regs,
-		"user":          user,
-		"maxUploadSize": int64(st.cfg.Server.MaxUploadSize),
+		"title":          st.cfg.UI.Title,
+		"theme":          st.cfg.UI.Theme,
+		"version":        s.version,
+		"registries":     regs,
+		"user":           user,
+		"maxUploadSize":  int64(st.cfg.Server.MaxUploadSize),
+		"externalImport": st.cfg.Server.ExternalRegistries.IsEnabled(),
 	})
 }
 
@@ -598,17 +617,208 @@ func (s *Server) handleCopy(w http.ResponseWriter, r *http.Request) error {
 	}
 	cfg := st.cfg
 	s.log.Info("copying image", "from", src.Name(), "repo", repo, "ref", ref, "to", dst.Name(), "dstRepo", dstRepo, "dstTag", dstTag)
-	res, err := registry.CopyImage(r.Context(), src, repo, ref, dst, registry.CopyOptions{
-		TargetRepo: dstRepo, TargetTag: dstTag, Platform: plat, TempDir: cfg.Server.TempDir,
+	return s.streamCopy(w, r, "copy", func(progress func(registry.ProgressEvent)) (*registry.CopyResult, error) {
+		return registry.CopyImage(r.Context(), src, repo, ref, dst, registry.CopyOptions{
+			TargetRepo: dstRepo, TargetTag: dstTag, Platform: plat, TempDir: cfg.Server.TempDir, Progress: progress,
+		})
 	})
+}
+
+// pullRequest — параметры импорта образа из внешнего реестра. Учётные данные
+// передаются в теле (не в query) и нигде не сохраняются.
+type pullRequest struct {
+	Source   string `json:"source"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Token    string `json:"token"`
+	Insecure bool   `json:"insecure"`
+	Repo     string `json:"repo"`
+	Tag      string `json:"tag"`
+	Platform string `json:"platform"`
+}
+
+// handlePull импортирует образ из произвольного внешнего реестра в реестр {reg}
+// панели. Источник задаётся ссылкой (nginx:1.25, ghcr.io/owner/app:1,
+// https://host/repo:tag), креды — опционально, разово. Клиент источника
+// создаётся на время операции и не сохраняется.
+func (s *Server) handlePull(w http.ResponseWriter, r *http.Request) error {
+	st := s.st.Load()
+	dst, ok := st.registries[r.PathValue("reg")]
+	if !ok {
+		writeError(w, http.StatusNotFound, "unknown registry")
+		return nil
+	}
+	ext := st.cfg.Server.ExternalRegistries
+	if !ext.IsEnabled() {
+		return forbidden("import from external registries is disabled (server.externalRegistries.enabled)")
+	}
+	if dst.ReadOnly() {
+		return registry.ErrReadOnly
+	}
+	var req pullRequest
+	body := http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := json.NewDecoder(body).Decode(&req); err != nil {
+		return badRequest("invalid JSON body: %v", err)
+	}
+	src, err := registry.ParseImageSource(req.Source)
 	if err != nil {
-		if registry.StatusCode(err) == 0 {
+		return badRequest("%v", err)
+	}
+	if req.Repo == "" {
+		return badRequest("repo is required")
+	}
+	if req.Tag == "" {
+		if isDigestRef(src.Ref) {
+			return badRequest("tag is required when importing by digest")
+		}
+		req.Tag = src.Ref
+	}
+	if err := registry.ValidateRepository(req.Repo); err != nil {
+		return badRequest("%v", err)
+	}
+	if err := registry.ValidateTag(req.Tag); err != nil {
+		return badRequest("%v", err)
+	}
+	var plat *registry.Platform
+	if req.Platform != "" {
+		if plat, err = registry.ParsePlatform(req.Platform); err != nil {
 			return badRequest("%v", err)
 		}
-		return err
 	}
-	s.log.Info("image copied", "from", res.Source, "to", res.Target, "digest", res.Digest, "pushed", res.BlobsPushed, "skipped", res.BlobsSkipped)
-	writeJSON(w, http.StatusOK, res)
+	guard := registry.NewHostGuard(ext.AllowPrivate, ext.AllowedHosts)
+	if err := guard.CheckURL(src.URL); err != nil {
+		return badRequest("%v", err)
+	}
+	client, err := registry.New(registry.Options{
+		URL:       src.URL,
+		Name:      src.Name,
+		Username:  req.Username,
+		Password:  req.Password,
+		Token:     req.Token,
+		Insecure:  req.Insecure,
+		HostGuard: guard,
+	})
+	if err != nil {
+		return badRequest("%v", err)
+	}
+	cfg := st.cfg
+	s.log.Info("pulling image", "from", src.URL, "repo", src.Repo, "ref", src.Ref, "to", dst.Name(), "dstRepo", req.Repo, "dstTag", req.Tag)
+	return s.streamCopy(w, r, "pull", func(progress func(registry.ProgressEvent)) (*registry.CopyResult, error) {
+		return registry.CopyImage(r.Context(), client, src.Repo, src.Ref, dst, registry.CopyOptions{
+			TargetRepo: req.Repo, TargetTag: req.Tag, Platform: plat, TempDir: cfg.Server.TempDir, Progress: progress,
+		})
+	})
+}
+
+func isDigestRef(ref string) bool {
+	return strings.HasPrefix(ref, "sha256:") || strings.HasPrefix(ref, "sha512:")
+}
+
+// streamProgress — режим отдачи результата копирования/импорта. Клиент просит
+// NDJSON-стрим заголовком Accept: application/x-ndjson (использует UI для
+// прогресса и отмены); без него операция отвечает одним JSON, как раньше.
+func wantsStream(r *http.Request) bool {
+	for _, v := range r.Header.Values("Accept") {
+		if strings.Contains(v, "application/x-ndjson") {
+			return true
+		}
+	}
+	return false
+}
+
+// streamCopy выполняет registry.CopyImage через run, при желании клиента стримя
+// прогресс событиями (одна JSON-строка на событие, после каждого — Flush):
+// {"stage":"manifest|blob|skip",...}, финал {"stage":"done","result":{...}}.
+// В потоковом режиме ошибка операции отдаётся событием {"stage":"error",...} при
+// HTTP 200 (заголовки уже отправлены); сам текст — как в синхронном ответе.
+func (s *Server) streamCopy(w http.ResponseWriter, r *http.Request, what string, run func(progress func(registry.ProgressEvent)) (*registry.CopyResult, error)) error {
+	if !wantsStream(r) {
+		res, err := run(func(registry.ProgressEvent) {})
+		if err != nil {
+			if registry.StatusCode(err) == 0 {
+				return badRequest("%v", err)
+			}
+			return err
+		}
+		s.log.Info(what+" done", "from", res.Source, "to", res.Target, "digest", res.Digest, "pushed", res.BlobsPushed, "skipped", res.BlobsSkipped)
+		writeJSON(w, http.StatusOK, res)
+		return nil
+	}
+
+	events := make(chan registry.ProgressEvent, 32)
+	var res *registry.CopyResult
+	var runErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		res, runErr = run(func(ev registry.ProgressEvent) {
+			select {
+			case events <- ev:
+			case <-r.Context().Done():
+			}
+		})
+	}()
+
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+
+	flush := func(v any) bool {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return false
+		}
+		if _, werr := w.Write(append(b, '\n')); werr != nil {
+			return false
+		}
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		return true
+	}
+
+	flushEvents := func() {
+		for {
+			select {
+			case ev, ok := <-events:
+				if !ok {
+					return
+				}
+				if ev.Stage != "done" && !flush(ev) {
+					return
+				}
+			default:
+				return
+			}
+		}
+	}
+read:
+	for {
+		select {
+		case ev := <-events:
+			if ev.Stage != "done" && !flush(ev) {
+				break read // клиент оборвал соединение
+			}
+		case <-r.Context().Done():
+			break read
+		case <-done:
+			break read // операция завершилась — дочитываем буфер ниже
+		}
+	}
+	<-done // отмена контекста прерывает CopyImage; ждём завершения горутины
+	flushEvents()
+
+	if runErr != nil {
+		status := errorStatus(runErr)
+		if status >= 500 {
+			s.log.Warn(what+" failed", "path", r.URL.Path, "err", runErr)
+		}
+		_ = flush(map[string]string{"stage": "error", "error": runErr.Error()})
+		return nil
+	}
+	s.log.Info(what+" done", "from", res.Source, "to", res.Target, "digest", res.Digest, "pushed", res.BlobsPushed, "skipped", res.BlobsSkipped)
+	_ = flush(map[string]any{"stage": "done", "result": res})
 	return nil
 }
 

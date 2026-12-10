@@ -88,6 +88,86 @@
     return body;
   }
 
+  // apiStream — изменяющий POST с NDJSON-стримом прогресса (copy/pull).
+  // События {"stage":"blob|skip|manifest",...}; финал done {result} / error.
+  async function apiStream(path, { params, payload, signal, onEvent }) {
+    const url = new URL(regPath(path), location.origin);
+    if (params) for (const [k, v] of Object.entries(params)) if (v) url.searchParams.set(k, v);
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { Accept: "application/x-ndjson", "Content-Type": "application/json", "X-Regpanel-Request": "1" },
+      credentials: "same-origin",
+      body: payload ? JSON.stringify(payload) : null,
+      signal,
+    });
+    if (!res.ok) {
+      let body = null;
+      try { body = await res.json(); } catch { /* не JSON */ }
+      throw new Error((body && body.error) || `${res.status} ${res.statusText}`);
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const ev = JSON.parse(line);
+        if (ev.stage === "done") return ev.result;
+        if (ev.stage === "error") throw new Error(ev.error);
+        if (onEvent) onEvent(ev);
+      }
+    }
+    throw new Error("сервер закрыл ответ без результата");
+  }
+
+  // runCopyPull запускает копирование/импорт с лентой прогресса: счётчики
+  // событий, таймер, отмена (abort закрывает соединение и прерывает операцию
+  // на сервере). Возвращает дескриптор с abort() для кнопки «Отмена» и Esc.
+  function runCopyPull({ path, params, payload, message, progress, onDone }) {
+    const ctrl = new AbortController();
+    const counters = { blob: 0, skip: 0, manifest: 0 };
+    let bytes = 0;
+    const t0 = Date.now();
+    const fmtTime = (ms) => {
+      const s = Math.floor(ms / 1000);
+      return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+    };
+    const render = () => {
+      message.textContent =
+        `загружено ${counters.blob} · уже было ${counters.skip}` +
+        (counters.manifest ? ` · манифестов ${counters.manifest}` : "") +
+        ` · ${fmtSize(bytes)} · ${fmtTime(Date.now() - t0)}`;
+    };
+    const stop = () => {
+      clearInterval(timer);
+      if (progress) progress.classList.add("hidden");
+    };
+    if (progress) progress.classList.remove("hidden");
+    render();
+    const timer = setInterval(render, 1000);
+    apiStream(path, {
+      params, payload, signal: ctrl.signal,
+      onEvent: (ev) => {
+        if (ev.stage in counters) counters[ev.stage]++;
+        if (ev.stage === "blob" && ev.size) bytes += ev.size;
+        render();
+      },
+    })
+      .then((body) => { stop(); onDone(body); })
+      .catch((err) => {
+        stop();
+        if (err && err.name === "AbortError") return; // отменено пользователем
+        message.textContent = "Ошибка: " + err.message;
+      });
+    return { abort: () => { stop(); ctrl.abort(); } };
+  }
+
   function download(path, params) {
     const url = new URL(regPath(path), location.origin);
     for (const [k, v] of Object.entries(params)) if (v) url.searchParams.set(k, v);
@@ -294,6 +374,8 @@
     const ro = currentReg()?.readOnly;
     $("#btn-upload").disabled = !!ro;
     $("#btn-upload").title = ro ? "Реестр только для чтения" : "Загрузить образ (U)";
+    $("#btn-pull").disabled = !!ro || !pullEnabled;
+    $("#btn-pull").title = ro ? "Реестр только для чтения" : (pullEnabled ? "Импорт из внешнего реестра (I)" : "Импорт из внешних реестров отключён (server.externalRegistries.enabled)");
     renderEmptyDetails();
     ping();
     loadCatalog();
@@ -582,6 +664,7 @@
         { label: "Обновить теги", action: () => { state.expanded.add(repo); loadTags(repo, true); renderTree(); } },
         "-",
         { label: "Загрузить образ сюда…", disabled: ro, action: () => openUpload(repo) },
+        { label: "Импорт из внешнего реестра…", disabled: ro || !pullEnabled, action: () => openPull(repo) },
         { label: "Копировать имя", action: () => copy(repo) },
         { label: "Копировать pull-адрес", action: () => copy(`${currentReg()?.pullHost}/${repo}`) },
       ]];
@@ -682,12 +765,14 @@
     filterTimer = setTimeout(() => { state.filter = e.target.value.trim().toLowerCase(); renderTree(); }, 120);
   });
   document.addEventListener("keydown", (e) => {
-    const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName) || $("#upload-dialog").open;
+    const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName) ||
+      $("#upload-dialog").open || $("#pull-dialog").open || $("#copy-dialog").open || $("#delete-dialog").open;
     if (typing) { if (e.key === "Escape" && document.activeElement === $("#filter")) $("#filter").blur(); return; }
     if (e.key === "/") { e.preventDefault(); $("#filter").focus(); }
     else if (e.ctrlKey || e.metaKey || e.altKey) return;
     else if (e.key === "r" || e.key === "R") { e.preventDefault(); loadCatalog(); }
     else if ((e.key === "u" || e.key === "U") && !currentReg()?.readOnly) { e.preventDefault(); openUpload(); }
+    else if (e.key === "i" || e.key === "I") { e.preventDefault(); openPull(); }
   });
   $("#btn-refresh").addEventListener("click", () => { state.tags.clear(); loadCatalog(); ping(); });
   $("#registry").addEventListener("change", (e) => selectRegistry(e.target.value));
@@ -741,6 +826,7 @@
     (repo ? $("#up-file") : $("#up-repo")).focus();
   }
   $("#btn-upload").addEventListener("click", () => openUpload());
+  $("#btn-pull").addEventListener("click", () => openPull());
   $("#up-cancel").addEventListener("click", () => { if (xhr) xhr.abort(); dlg.close(); });
   dlg.addEventListener("cancel", () => { if (xhr) xhr.abort(); });
 
@@ -825,6 +911,9 @@
     $("#copy-target").focus();
   }
   $("#copy-cancel").addEventListener("click", () => copyDlg.close());
+  let copyActive = null;
+  const copyAbort = () => { if (copyActive) { copyActive.abort(); copyActive = null; } };
+  copyDlg.addEventListener("cancel", (e) => { e.preventDefault(); copyAbort(); copyDlg.close(); });
 
   $("#copy-form").addEventListener("submit", (e) => {
     e.preventDefault();
@@ -837,18 +926,92 @@
     const srcRepo = copyDlg.dataset.repo;
     const srcRef = copyDlg.dataset.ref;
     $("#copy-submit").disabled = true;
-    msg.textContent = "Копирование…";
-    apiMutate("POST", "copy", { repo: srcRepo, ref: srcRef, target, dstRepo: repo, dstTag, platform })
-      .then((body) => {
+    $("#copy-cancel").textContent = "Отменить";
+    copyActive = runCopyPull({
+      path: "copy",
+      params: { repo: srcRepo, ref: srcRef, target, dstRepo: repo, dstTag, platform },
+      message: msg,
+      progress: $("#copy-progress"),
+      onDone: (body) => {
+        copyActive = null;
         copyDlg.close();
         toast(`Скопировано ${body.target} (${shortDigest(body.digest)}): новых блобов ${body.blobsPushed}, уже было ${body.blobsSkipped}`, "ok");
         if (target === state.registry) {
           state.tags.delete(repo);
           loadCatalog().then(() => loadTags(repo, true));
         }
-      })
-      .catch((err) => { msg.textContent = "Ошибка: " + err.message; })
-      .finally(() => { $("#copy-submit").disabled = false; });
+      },
+    });
+  });
+  copyDlg.addEventListener("close", () => {
+    copyAbort();
+    $("#copy-submit").disabled = false;
+    $("#copy-cancel").textContent = "Отмена";
+  });
+
+  // ------------------------------------------------------- импорт извне (pull)
+
+  const pullDlg = $("#pull-dialog");
+  let pullEnabled = true; // server.externalRegistries.enabled
+
+  // openPull открывает диалог импорта; repo предзаполняет целевой репозиторий.
+  function openPull(repo) {
+    if (!pullEnabled) { toast("Импорт из внешних реестров отключён в конфигурации", "err"); return; }
+    if (currentReg()?.readOnly) { toast("Реестр только для чтения", "err"); return; }
+    $("#pull-source").value = "";
+    $("#pull-repo").value = repo ? repo : "";
+    $("#pull-tag").value = "";
+    $("#pull-username").value = "";
+    $("#pull-password").value = "";
+    $("#pull-token").value = "";
+    $("#pull-platform").value = "";
+    $("#pull-insecure").checked = false;
+    $("#pull-message").textContent = "";
+    $("#pull-submit").disabled = false;
+    pullDlg.showModal();
+    $("#pull-source").focus();
+  }
+  $("#pull-cancel").addEventListener("click", () => pullDlg.close());
+  let pullActive = null;
+  const pullAbort = () => { if (pullActive) { pullActive.abort(); pullActive = null; } };
+  pullDlg.addEventListener("cancel", (e) => { e.preventDefault(); pullAbort(); pullDlg.close(); });
+
+  $("#pull-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const source = $("#pull-source").value.trim();
+    const repo = $("#pull-repo").value.trim();
+    const tag = $("#pull-tag").value.trim();
+    const username = $("#pull-username").value.trim();
+    const password = $("#pull-password").value;
+    const token = $("#pull-token").value;
+    const platform = $("#pull-platform").value.trim();
+    const insecure = $("#pull-insecure").checked;
+    const msg = $("#pull-message");
+    if (!source || !repo) { msg.textContent = "Укажите источник и целевой репозиторий"; return; }
+    const payload = { source, repo, tag, platform, insecure };
+    if (token) payload.token = token;
+    else if (username || password) { payload.username = username; payload.password = password; }
+    $("#pull-submit").disabled = true;
+    $("#pull-cancel").textContent = "Отменить";
+    pullActive = runCopyPull({
+      path: "pull",
+      payload,
+      message: msg,
+      progress: $("#pull-progress"),
+      onDone: (body) => {
+        pullActive = null;
+        pullDlg.close();
+        toast(`Импортировано ${body.target} (${shortDigest(body.digest)}): новых блобов ${body.blobsPushed}, уже было ${body.blobsSkipped}`, "ok");
+        state.tags.delete(repo);
+        state.expanded.add(repo);
+        loadCatalog().then(() => loadTags(repo, true));
+      },
+    });
+  });
+  pullDlg.addEventListener("close", () => {
+    pullAbort();
+    $("#pull-submit").disabled = false;
+    $("#pull-cancel").textContent = "Отмена";
   });
 
   // ---------------------------------------------------------------- удаление
@@ -933,9 +1096,15 @@
       return;
     }
     const info = state.info;
+    pullEnabled = info.externalImport !== false;
+    if (!pullEnabled) {
+      $("#btn-pull").disabled = true;
+      $("#btn-pull").title = "Импорт из внешних реестров отключён (server.externalRegistries.enabled)";
+    }
     document.title = info.title;
     $("#title").textContent = info.title;
-    $("#version").textContent = [info.user && "пользователь: " + info.user, info.version && (/^\d/.test(info.version.replace(/^v/, "")) ? "v" + info.version.replace(/^v/, "") : info.version)].filter(Boolean).join(" · ");
+    $("#version").textContent = info.version ? (/^\d/.test(info.version.replace(/^v/, "")) ? "v" + info.version.replace(/^v/, "") : info.version) : "";
+    $("#user").textContent = info.user ? "пользователь: " + info.user : "";
     if (store.get("theme", null) === null) applyTheme(info.theme);
     const sel = $("#registry");
     sel.textContent = "";
