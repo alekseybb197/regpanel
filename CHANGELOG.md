@@ -37,6 +37,19 @@
   по резолвнутому IP (защита от DNS-rebinding); исключения —
   `server.externalRegistries.allowedHosts`, полное разрешение внутренних адресов —
   `allowPrivate`, отключение функции — `enabled: false`.
+- Прогресс копирования и импорта в веб-панели: живая лента (загруженные и уже
+  имевшиеся блобы, объём, время) и отмена операции (кнопка «Отменить» / `Esc`
+  прерывают запрос, сервер останавливает `CopyImage` по контексту). Реализовано
+  стримингом событий NDJSON: `POST /api/registries/{reg}/copy` и `/pull` с
+  заголовком `Accept: application/x-ndjson` отдают поток
+  `{"stage":"manifest|blob|skip",…}` и финал `done`/`error`; без заголовка —
+  прежний единый JSON-ответ (обратная совместимость). Общий `streamCopy` в
+  `internal/server/handlers.go`.
+- CLI: глобальные флаги (`-c/--config`, `-r/--registry`, `--url`, `--json`,
+  `--insecure`) принимаются и после имени команды
+  (`regpanel pull … --to zot --config regpanel.yaml`); послекомандное значение
+  перекрывает предкомандное, несколько `-c` складываются; исключение — собственный
+  `--url` команды `healthcheck`.
 - CLI: `serve`, `registries`, `repos`, `tags`, `manifest`, `config`, `export`, `layer`,
   `import`, `copy`, `pull`, `delete`, `check-config`, `hash-password`, `healthcheck`,
   `version`.

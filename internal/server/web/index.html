@@ -81,6 +81,7 @@
         <label>Тег <input id="copy-tag" type="text" required placeholder="latest" spellcheck="false" autocomplete="off"></label>
       </div>
       <label>Только платформа <input id="copy-platform" type="text" placeholder="linux/amd64 (пусто — весь индекс)" spellcheck="false" autocomplete="off"></label>
+      <progress id="copy-progress" class="hidden"></progress>
       <div id="copy-message" class="small"></div>
       <div class="dialog-actions">
         <button type="button" id="copy-cancel" class="btn">Отмена</button>
@@ -110,6 +111,7 @@
         <label>Только платформа <input id="pull-platform" type="text" placeholder="linux/amd64 (пусто — весь индекс)" spellcheck="false" autocomplete="off"></label>
         <label class="check"><input id="pull-insecure" type="checkbox"> не проверять TLS-сертификат источника</label>
       </details>
+      <progress id="pull-progress" class="hidden"></progress>
       <div id="pull-message" class="small"></div>
       <div class="dialog-actions">
         <button type="button" id="pull-cancel" class="btn">Отмена</button>

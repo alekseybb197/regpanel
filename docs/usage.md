@@ -103,6 +103,11 @@ localhost:5000/app                  # loopback-хост (только через
 операции. Импорт выполняется серверно, как копирование, — digest сохраняется
 бит-в-бит, блобы дедуплицируются, платформа выбирается опционально.
 
+Во время импорта диалог показывает живую ленту прогресса (загруженные и уже
+имевшиеся блобы, объём, время) и поддерживает отмену: кнопка «Отменить» или `Esc`
+прерывают операцию на сервере. То же — в диалоге копирования. В CLI прогресс
+печатается в stderr (кроме `-q`).
+
 Адреса источников проверяются щитом SSRF: loopback, приватные (RFC1918/ULA) и
 link-local адреса запрещены, кроме хостов из `server.externalRegistries.allowedHosts`
 или при `allowPrivate: true` (см. `docs/configuration.md`). Политика отключается
@@ -119,6 +124,12 @@ regpanel pull registry.corp:5000/team/app:2 team/app:2 --to main \
     --source-username dev --source-password 's3cret'
 regpanel pull team/api:multi team/api:arm64 --to main --platform linux/arm64
 ```
+
+Глобальные флаги (`-c/--config`, `-r/--registry`, `--url`, `--json`, `--insecure`)
+принимаются как до, так и после имени команды и её аргументов
+(`regpanel pull … --to zot --config regpanel.yaml`). Исключение — собственный
+`--url` команды `healthcheck`. Послекомандное значение перекрывает предкомандное,
+несколько `-c` складываются.
 
 ### Удаление тега и манифеста
 
@@ -160,6 +171,15 @@ zot). Удаление по тегу сначала резолвит тег в d
 | `POST /api/registries/{reg}/upload` | `repo`, `tag`, [`platform`, `source`]; тело — архив | `{"format","digest","mediaType","reference","blobsPushed","blobsSkipped","bytesPushed"}` |
 | `POST /api/registries/{reg}/copy` | `repo`, `ref` (тег или digest), `target` (реестр-приёмник), [`dstRepo`, `dstTag`, `platform`]; `{reg}` — источник | `{"source","target","digest","mediaType","blobsPushed","blobsSkipped","bytesPushed"}` |
 | `POST /api/registries/{reg}/pull` | JSON-тело: `source` (ссылка на образ), [`username`, `password`, `token`, `insecure`, `repo`, `tag`, `platform`]; `{reg}` — приёмник; креды передаются в теле и не сохраняются | `{"source","target","digest","mediaType","blobsPushed","blobsSkipped","bytesPushed"}` |
+
+Для `copy` и `pull` клиент может запросить стриминг прогресса заголовком
+`Accept: application/x-ndjson`: тогда вместо одного JSON-ответа сервер посылает
+поток событий `{"stage":"manifest|blob|skip",...}` (по строке на событие),
+завершая его `{"stage":"done","result":{…}}` или
+`{"stage":"error","error":"…"}` (HTTP 200 — заголовки уже отправлены). Ошибки
+валидации (400/403/404) по-прежнему возвращаются обычным JSON-ответом до начала
+потока. Отмена запроса клиентом прерывает операцию на сервере.
+
 | `DELETE /api/registries/{reg}/tag` | `repo`, `tag` | `{"repository","tag","digest"}` |
 | `DELETE /api/registries/{reg}/manifest` | `repo`, `ref` (digest) | `{"repository","reference"}` |
 
@@ -179,6 +199,11 @@ curl -fsS "${A[@]}" -OJ "$P/api/registries/main/download/image?repo=team/api&ref
 curl -fsS "${A[@]}" -H 'X-Regpanel-Request: 1' -H 'Content-Type: application/x-tar' \
      --data-binary @myapp.tar "$P/api/registries/main/upload?repo=team/myapp&tag=1.0"
 curl -fsS "${A[@]}" -H 'X-Regpanel-Request: 1' -H 'Content-Type: application/json' \
+     -d '{"source":"nginx:1.25","repo":"team/nginx","tag":"1.25"}' \
+     "$P/api/registries/main/pull"
+# то же с прогрессом (события NDJSON по мере копирования):
+curl -NsS "${A[@]}" -H 'X-Regpanel-Request: 1' -H 'Content-Type: application/json' \
+     -H 'Accept: application/x-ndjson' \
      -d '{"source":"nginx:1.25","repo":"team/nginx","tag":"1.25"}' \
      "$P/api/registries/main/pull"
 ```
