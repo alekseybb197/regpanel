@@ -612,3 +612,148 @@ func TestCopyAPI(t *testing.T) {
 		t.Fatalf("copy by digest with dstTag: %d %s", r.StatusCode, b)
 	}
 }
+
+func TestPullAPI(t *testing.T) {
+	src := registrytest.New(registrytest.AuthBasic) // приватный источник: user/pass
+	defer src.Close()
+	dst := registrytest.New(registrytest.AuthNone)
+	defer dst.Close()
+	img := src.SeedImage("team/app", "v1", "amd64", 2)
+	srcDg, _ := src.HasTag("team/app", "v1")
+
+	host, _, _ := strings.Cut(strings.TrimPrefix(src.URL(), "http://"), ":")
+	cfgBase := fmt.Sprintf("registries:\n- {name: dst, url: '%s'}\n- {name: ro, url: '%s', readOnly: true}\n", dst.URL(), dst.URL())
+
+	newSrv := func(t *testing.T, extra string) *httptest.Server {
+		l := loadCfg(t, cfgBase+extra)
+		s, err := New(l, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts := httptest.NewServer(s.Handler())
+		t.Cleanup(ts.Close)
+		return ts
+	}
+
+	pull := func(ts *httptest.Server, reg string, body any, headers map[string]string) (*http.Response, []byte) {
+		b, _ := json.Marshal(body)
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/registries/"+reg+"/pull", bytes.NewReader(b))
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		out, _ := io.ReadAll(resp.Body)
+		return resp, out
+	}
+	csrf := map[string]string{csrfHeader: "1"}
+
+	tsPriv := newSrv(t, "server:\n  externalRegistries:\n    allowPrivate: true\n")
+
+	// Без CSRF-заголовка — 403.
+	if r, _ := pull(tsPriv, "dst", map[string]string{"source": src.URL() + "/team/app:v1", "repo": "imported/app"}, nil); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("missing CSRF header must be 403, got %d", r.StatusCode)
+	}
+	// Неизвестный реестр-приёмник.
+	if r, _ := pull(tsPriv, "nope", map[string]string{"source": src.URL() + "/team/app:v1", "repo": "imported/app"}, csrf); r.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown registry must be 404, got %d", r.StatusCode)
+	}
+	// Приёмник только для чтения.
+	if r, _ := pull(tsPriv, "ro", map[string]string{"source": src.URL() + "/team/app:v1", "repo": "imported/app"}, csrf); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("read-only target must be 403, got %d", r.StatusCode)
+	}
+	// Неверный источник.
+	if r, _ := pull(tsPriv, "dst", map[string]string{"source": "ftp://host/app:1", "repo": "x"}, csrf); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid source must be 400, got %d", r.StatusCode)
+	}
+	// Неполное тело: без repo.
+	if r, _ := pull(tsPriv, "dst", map[string]string{"source": src.URL() + "/team/app:v1"}, csrf); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("missing repo must be 400, got %d", r.StatusCode)
+	}
+	// Digest-источник без тега.
+	if r, _ := pull(tsPriv, "dst", map[string]string{"source": src.URL() + "/team/app@" + srcDg, "repo": "imported/app"}, csrf); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("digest source without tag must be 400, got %d", r.StatusCode)
+	}
+	// Неверные креды приватного источника — 502.
+	if r, _ := pull(tsPriv, "dst", map[string]string{"source": src.URL() + "/team/app:v1", "repo": "imported/app", "username": "user", "password": "wrong"}, csrf); r.StatusCode != http.StatusBadGateway {
+		t.Fatalf("bad source credentials must be 502, got %d", r.StatusCode)
+	}
+	// Успешный импорт (тег по умолчанию из источника).
+	r, b := pull(tsPriv, "dst", map[string]string{"source": src.URL() + "/team/app:v1", "repo": "imported/app", "username": "user", "password": "pass"}, csrf)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("pull: %d %s", r.StatusCode, b)
+	}
+	var res registry.CopyResult
+	if err := json.Unmarshal(b, &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Digest != img.Digest || res.Target != "dst/imported/app:v1" {
+		t.Fatalf("result: %+v", res)
+	}
+	if dg, ok := dst.HasTag("imported/app", "v1"); !ok || dg != img.Digest {
+		t.Fatalf("target tag: %s %v", dg, ok)
+	}
+
+	// Явный тег и импорт по digest.
+	r, b = pull(tsPriv, "dst", map[string]string{"source": src.URL() + "/team/app@" + srcDg, "repo": "imported/app", "tag": "from-digest", "username": "user", "password": "pass"}, csrf)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("pull by digest: %d %s", r.StatusCode, b)
+	}
+	if _, ok := dst.HasTag("imported/app", "from-digest"); !ok {
+		t.Fatal("digest import tag missing")
+	}
+
+	// Multi-arch индекс переносится целиком.
+	src.SeedIndex("team/multi", "latest", "amd64", "arm64")
+	r, b = pull(tsPriv, "dst", map[string]string{"source": src.URL() + "/team/multi:latest", "repo": "imported/multi", "username": "user", "password": "pass"}, csrf)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("pull index: %d %s", r.StatusCode, b)
+	}
+	if dg, ok := dst.HasTag("imported/multi", "latest"); !ok || dg == "" {
+		t.Fatalf("index tag missing: %s %v", dg, ok)
+	}
+
+	// Выбор платформы.
+	r, b = pull(tsPriv, "dst", map[string]string{"source": src.URL() + "/team/multi:latest", "repo": "imported/single", "platform": "linux/arm64", "username": "user", "password": "pass"}, csrf)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("pull platform: %d %s", r.StatusCode, b)
+	}
+	mm, err := dst.Manifest("imported/single", "latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mn struct {
+		Config struct {
+			Digest string `json:"digest"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(mm, &mn); err != nil {
+		t.Fatal(err)
+	}
+	cfgBlob := dst.Blob(mn.Config.Digest)
+	if len(cfgBlob) == 0 || !strings.Contains(string(cfgBlob), `"architecture":"arm64"`) {
+		t.Fatalf("expected arm64 config, got %s", cfgBlob)
+	}
+
+	// SSRF: приватный адрес источника без разрешения — 400 (и до запроса к источнику).
+	tsLock := newSrv(t, "server:\n  externalRegistries:\n    enabled: false\n")
+	if r, _ := pull(tsLock, "dst", map[string]string{"source": src.URL() + "/team/app:v1", "repo": "x"}, csrf); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("disabled must be 403, got %d", r.StatusCode)
+	}
+	tsPub := newSrv(t, "") // private по умолчанию; источник — loopback без allowlist
+	if r, _ := pull(tsPub, "dst", map[string]string{"source": src.URL() + "/team/app:v1", "repo": "x"}, csrf); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("private source without permission must be 400, got %d", r.StatusCode)
+	}
+	// Хост из allowedHosts разрешён даже с внутренним адресом.
+	tsAllow := newSrv(t, fmt.Sprintf("server:\n  externalRegistries:\n    allowedHosts: ['%s']\n", host))
+	r, b = pull(tsAllow, "dst", map[string]string{"source": src.URL() + "/team/app:v1", "repo": "imported/allowed", "username": "user", "password": "pass"}, csrf)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("allowlist host must be permitted: %d %s", r.StatusCode, b)
+	}
+	if _, ok := dst.HasTag("imported/allowed", "v1"); !ok {
+		t.Fatal("allowlist import tag missing")
+	}
+}
