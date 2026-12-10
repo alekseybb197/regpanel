@@ -23,9 +23,9 @@ type ExportOptions struct {
 
 // ProgressEvent — событие прогресса экспорта/импорта.
 type ProgressEvent struct {
-	Stage  string // resolve | blob | manifest | done | skip
-	Digest string
-	Size   int64
+	Stage  string `json:"stage"` // resolve | blob | manifest | done | skip
+	Digest string `json:"digest,omitempty"`
+	Size   int64  `json:"size,omitempty"`
 }
 
 // ExportResult — итог выгрузки.

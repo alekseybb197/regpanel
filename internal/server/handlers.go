@@ -617,18 +617,11 @@ func (s *Server) handleCopy(w http.ResponseWriter, r *http.Request) error {
 	}
 	cfg := st.cfg
 	s.log.Info("copying image", "from", src.Name(), "repo", repo, "ref", ref, "to", dst.Name(), "dstRepo", dstRepo, "dstTag", dstTag)
-	res, err := registry.CopyImage(r.Context(), src, repo, ref, dst, registry.CopyOptions{
-		TargetRepo: dstRepo, TargetTag: dstTag, Platform: plat, TempDir: cfg.Server.TempDir,
+	return s.streamCopy(w, r, "copy", func(progress func(registry.ProgressEvent)) (*registry.CopyResult, error) {
+		return registry.CopyImage(r.Context(), src, repo, ref, dst, registry.CopyOptions{
+			TargetRepo: dstRepo, TargetTag: dstTag, Platform: plat, TempDir: cfg.Server.TempDir, Progress: progress,
+		})
 	})
-	if err != nil {
-		if registry.StatusCode(err) == 0 {
-			return badRequest("%v", err)
-		}
-		return err
-	}
-	s.log.Info("image copied", "from", res.Source, "to", res.Target, "digest", res.Digest, "pushed", res.BlobsPushed, "skipped", res.BlobsSkipped)
-	writeJSON(w, http.StatusOK, res)
-	return nil
 }
 
 // pullRequest — параметры импорта образа из внешнего реестра. Учётные данные
@@ -710,22 +703,123 @@ func (s *Server) handlePull(w http.ResponseWriter, r *http.Request) error {
 	}
 	cfg := st.cfg
 	s.log.Info("pulling image", "from", src.URL, "repo", src.Repo, "ref", src.Ref, "to", dst.Name(), "dstRepo", req.Repo, "dstTag", req.Tag)
-	res, err := registry.CopyImage(r.Context(), client, src.Repo, src.Ref, dst, registry.CopyOptions{
-		TargetRepo: req.Repo, TargetTag: req.Tag, Platform: plat, TempDir: cfg.Server.TempDir,
+	return s.streamCopy(w, r, "pull", func(progress func(registry.ProgressEvent)) (*registry.CopyResult, error) {
+		return registry.CopyImage(r.Context(), client, src.Repo, src.Ref, dst, registry.CopyOptions{
+			TargetRepo: req.Repo, TargetTag: req.Tag, Platform: plat, TempDir: cfg.Server.TempDir, Progress: progress,
+		})
 	})
-	if err != nil {
-		if registry.StatusCode(err) == 0 {
-			return badRequest("%v", err)
-		}
-		return err
-	}
-	s.log.Info("image pulled", "from", res.Source, "to", res.Target, "digest", res.Digest, "pushed", res.BlobsPushed, "skipped", res.BlobsSkipped)
-	writeJSON(w, http.StatusOK, res)
-	return nil
 }
 
 func isDigestRef(ref string) bool {
 	return strings.HasPrefix(ref, "sha256:") || strings.HasPrefix(ref, "sha512:")
+}
+
+// streamProgress — режим отдачи результата копирования/импорта. Клиент просит
+// NDJSON-стрим заголовком Accept: application/x-ndjson (использует UI для
+// прогресса и отмены); без него операция отвечает одним JSON, как раньше.
+func wantsStream(r *http.Request) bool {
+	for _, v := range r.Header.Values("Accept") {
+		if strings.Contains(v, "application/x-ndjson") {
+			return true
+		}
+	}
+	return false
+}
+
+// streamCopy выполняет registry.CopyImage через run, при желании клиента стримя
+// прогресс событиями (одна JSON-строка на событие, после каждого — Flush):
+// {"stage":"manifest|blob|skip",...}, финал {"stage":"done","result":{...}}.
+// В потоковом режиме ошибка операции отдаётся событием {"stage":"error",...} при
+// HTTP 200 (заголовки уже отправлены); сам текст — как в синхронном ответе.
+func (s *Server) streamCopy(w http.ResponseWriter, r *http.Request, what string, run func(progress func(registry.ProgressEvent)) (*registry.CopyResult, error)) error {
+	if !wantsStream(r) {
+		res, err := run(func(registry.ProgressEvent) {})
+		if err != nil {
+			if registry.StatusCode(err) == 0 {
+				return badRequest("%v", err)
+			}
+			return err
+		}
+		s.log.Info(what+" done", "from", res.Source, "to", res.Target, "digest", res.Digest, "pushed", res.BlobsPushed, "skipped", res.BlobsSkipped)
+		writeJSON(w, http.StatusOK, res)
+		return nil
+	}
+
+	events := make(chan registry.ProgressEvent, 32)
+	var res *registry.CopyResult
+	var runErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		res, runErr = run(func(ev registry.ProgressEvent) {
+			select {
+			case events <- ev:
+			case <-r.Context().Done():
+			}
+		})
+	}()
+
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+
+	flush := func(v any) bool {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return false
+		}
+		if _, werr := w.Write(append(b, '\n')); werr != nil {
+			return false
+		}
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		return true
+	}
+
+	flushEvents := func() {
+		for {
+			select {
+			case ev, ok := <-events:
+				if !ok {
+					return
+				}
+				if ev.Stage != "done" && !flush(ev) {
+					return
+				}
+			default:
+				return
+			}
+		}
+	}
+read:
+	for {
+		select {
+		case ev := <-events:
+			if ev.Stage != "done" && !flush(ev) {
+				break read // клиент оборвал соединение
+			}
+		case <-r.Context().Done():
+			break read
+		case <-done:
+			break read // операция завершилась — дочитываем буфер ниже
+		}
+	}
+	<-done // отмена контекста прерывает CopyImage; ждём завершения горутины
+	flushEvents()
+
+	if runErr != nil {
+		status := errorStatus(runErr)
+		if status >= 500 {
+			s.log.Warn(what+" failed", "path", r.URL.Path, "err", runErr)
+		}
+		_ = flush(map[string]string{"stage": "error", "error": runErr.Error()})
+		return nil
+	}
+	s.log.Info(what+" done", "from", res.Source, "to", res.Target, "digest", res.Digest, "pushed", res.BlobsPushed, "skipped", res.BlobsSkipped)
+	_ = flush(map[string]any{"stage": "done", "result": res})
+	return nil
 }
 
 // handleDeleteTag удаляет тег: резолвит его в digest и удаляет манифест.

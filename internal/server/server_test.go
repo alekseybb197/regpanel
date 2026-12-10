@@ -2,6 +2,7 @@ package server
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"crypto/tls"
 	"encoding/json"
@@ -755,5 +756,151 @@ func TestPullAPI(t *testing.T) {
 	}
 	if _, ok := dst.HasTag("imported/allowed", "v1"); !ok {
 		t.Fatal("allowlist import tag missing")
+	}
+}
+
+// readStreamEvents читает NDJSON-ответ построчно в события {stage, ...}.
+func readStreamEvents(t *testing.T, body io.Reader) []map[string]any {
+	t.Helper()
+	var evs []map[string]any
+	sc := bufio.NewScanner(body)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var ev map[string]any
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatalf("bad stream line %q: %v", line, err)
+		}
+		evs = append(evs, ev)
+	}
+	return evs
+}
+
+func TestPullStream(t *testing.T) {
+	src := registrytest.New(registrytest.AuthBasic)
+	defer src.Close()
+	dst := registrytest.New(registrytest.AuthNone)
+	defer dst.Close()
+	img := src.SeedImage("team/app", "v1", "amd64", 3)
+
+	l := loadCfg(t, fmt.Sprintf("registries:\n- {name: dst, url: '%s'}\nserver:\n  externalRegistries:\n    allowPrivate: true\n", dst.URL()))
+	srv, err := New(l, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	body := map[string]string{"source": src.URL() + "/team/app:v1", "repo": "imported/stream", "username": "user", "password": "pass"}
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/registries/dst/pull", bytes.NewReader(b))
+	req.Header.Set(csrfHeader, "1")
+	req.Header.Set("Accept", "application/x-ndjson")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream pull: %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "application/x-ndjson" {
+		t.Fatalf("content type: %q", ct)
+	}
+	evs := readStreamEvents(t, resp.Body)
+	if len(evs) == 0 || evs[len(evs)-1]["stage"] != "done" {
+		t.Fatalf("last event must be done: %v", evs)
+	}
+	var blobEvents int
+	for _, ev := range evs[:len(evs)-1] {
+		if ev["stage"] == "blob" || ev["stage"] == "skip" {
+			blobEvents++
+		}
+	}
+	if blobEvents == 0 {
+		t.Fatalf("expected blob/skip events: %v", evs)
+	}
+	final := evs[len(evs)-1]["result"].(map[string]any)
+	if final["digest"] != img.Digest || final["target"] != "dst/imported/stream:v1" {
+		t.Fatalf("final result: %v", final)
+	}
+	if dg, ok := dst.HasTag("imported/stream", "v1"); !ok || dg != img.Digest {
+		t.Fatalf("target tag: %s %v", dg, ok)
+	}
+
+	// Ошибка после начала стрима: HTTP 200, событие error.
+	bad := map[string]string{"source": src.URL() + "/team/app:v1", "repo": "imported/bad", "username": "user", "password": "wrong"}
+	b, _ = json.Marshal(bad)
+	req2, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/registries/dst/pull", bytes.NewReader(b))
+	req2.Header.Set(csrfHeader, "1")
+	req2.Header.Set("Accept", "application/x-ndjson")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("stream error status must stay 200: %d", resp2.StatusCode)
+	}
+	evs = readStreamEvents(t, resp2.Body)
+	if len(evs) == 0 || evs[len(evs)-1]["stage"] != "error" || !strings.Contains(evs[len(evs)-1]["error"].(string), "401") {
+		t.Fatalf("error event: %v", evs)
+	}
+
+	// Ошибка до начала стрима (валидация) — обычный JSON-ответ.
+	inv := map[string]string{"source": "ftp://host/app:1", "repo": "x"}
+	b, _ = json.Marshal(inv)
+	req3, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/registries/dst/pull", bytes.NewReader(b))
+	req3.Header.Set(csrfHeader, "1")
+	req3.Header.Set("Accept", "application/x-ndjson")
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp3.Body.Close()
+	if resp3.StatusCode != http.StatusBadRequest {
+		t.Fatalf("validation error must be 400: %d", resp3.StatusCode)
+	}
+	var em map[string]string
+	if err := json.NewDecoder(resp3.Body).Decode(&em); err != nil || em["error"] == "" {
+		t.Fatalf("validation error body: %v %v", em, err)
+	}
+}
+
+func TestCopyStream(t *testing.T) {
+	src := registrytest.New(registrytest.AuthNone)
+	defer src.Close()
+	dst := registrytest.New(registrytest.AuthNone)
+	defer dst.Close()
+	img := src.SeedImage("team/app", "v1", "amd64", 2)
+
+	l := loadCfg(t, fmt.Sprintf("registries:\n- {name: src, url: '%s'}\n- {name: dst, url: '%s'}\n", src.URL(), dst.URL()))
+	srv, err := New(l, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/registries/src/copy?repo=team/app&ref=v1&target=dst&dstRepo=mirror/app&dstTag=stable", nil)
+	req.Header.Set(csrfHeader, "1")
+	req.Header.Set("Accept", "application/x-ndjson")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	evs := readStreamEvents(t, resp.Body)
+	if len(evs) == 0 || evs[len(evs)-1]["stage"] != "done" {
+		t.Fatalf("last event must be done: %v", evs)
+	}
+	final := evs[len(evs)-1]["result"].(map[string]any)
+	if final["digest"] != img.Digest || final["target"] != "dst/mirror/app:stable" {
+		t.Fatalf("final result: %v", final)
+	}
+	if dg, ok := dst.HasTag("mirror/app", "stable"); !ok || dg != img.Digest {
+		t.Fatalf("target tag: %s %v", dg, ok)
 	}
 }
