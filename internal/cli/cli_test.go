@@ -250,3 +250,95 @@ func TestCLICopy(t *testing.T) {
 		t.Fatalf("digest target: %+v", r)
 	}
 }
+
+func TestCLIPull(t *testing.T) {
+	src := registrytest.New(registrytest.AuthBasic) // приватный источник: user/pass
+	defer src.Close()
+	dst := registrytest.New(registrytest.AuthNone)
+	defer dst.Close()
+	img := src.SeedImage("team/app", "v1", "amd64", 2)
+
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "regpanel.yaml")
+	_ = os.WriteFile(cfg, []byte("registries:\n- name: dst\n  url: "+dst.URL()+"\n"), 0o600)
+	envs := map[string]string{"XDG_CONFIG_HOME": dir}
+
+	// Успешный импорт (полный URL источника + креды через флаги).
+	r := runCLI(t, envs, "", "-c", cfg, "pull", src.URL()+"/team/app:v1", "imported/app:v1", "--to", "dst",
+		"--source-username", src.Username, "--source-password", src.Password, "-q")
+	if r.code != 0 || !strings.Contains(r.stdout, "imported") {
+		t.Fatalf("pull: %+v", r)
+	}
+	if dg, ok := dst.HasTag("imported/app", "v1"); !ok || dg != img.Digest {
+		t.Fatalf("target tag: %s %v", dg, ok)
+	}
+
+	// Креды через env REGPANEL_SOURCE_PASSWORD.
+	src.SeedImage("team/other", "v2", "amd64", 1)
+	envsEnv := map[string]string{"XDG_CONFIG_HOME": dir, "REGPANEL_SOURCE_PASSWORD": src.Password}
+	r = runCLI(t, envsEnv, "", "-c", cfg, "pull", src.URL()+"/team/other:v2", "imported/other:latest", "--to", "dst",
+		"--source-username", src.Username, "-q")
+	if r.code != 0 || !strings.Contains(r.stdout, "imported") {
+		t.Fatalf("pull env password: %+v", r)
+	}
+
+	// JSON-вывод.
+	r = runCLI(t, envs, "", "-c", cfg, "--json", "pull", src.URL()+"/team/app:v1", "imported/json:v1", "--to", "dst",
+		"--source-username", src.Username, "--source-password", src.Password, "-q")
+	var res struct {
+		Digest      string `json:"digest"`
+		Target      string `json:"target"`
+		BlobsPushed int    `json:"blobsPushed"`
+	}
+	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &res) != nil || res.Digest != img.Digest {
+		t.Fatalf("pull json: %+v %s", r, r.stdout)
+	}
+
+	// Неверные креды — ошибка (Ping отвергает 401).
+	if r := runCLI(t, envs, "", "-c", cfg, "pull", src.URL()+"/team/app:v1", "x:y", "--to", "dst",
+		"--source-username", src.Username, "--source-password", "wrong", "-q"); r.code != 1 || !strings.Contains(r.stderr, "401") {
+		t.Fatalf("bad credentials: %+v", r)
+	}
+
+	// Неверная внешняя ссылка.
+	if r := runCLI(t, envs, "", "-c", cfg, "pull", "ftp://host/app:1", "x:y", "--to", "dst", "-q"); r.code != 2 {
+		t.Fatalf("bad source: %+v", r)
+	}
+	// Приёмник не repo:tag.
+	if r := runCLI(t, envs, "", "-c", cfg, "pull", src.URL()+"/team/app:v1", "x@"+img.Digest, "--to", "dst",
+		"--source-username", src.Username, "--source-password", src.Password, "-q"); r.code != 2 {
+		t.Fatalf("digest target: %+v", r)
+	}
+	// Неизвестный приёмник.
+	if r := runCLI(t, envs, "", "-c", cfg, "pull", src.URL()+"/team/app:v1", "x:y", "--to", "nope", "-q"); r.code != 2 {
+		t.Fatalf("unknown target: %+v", r)
+	}
+
+	// Приёмник только для чтения.
+	cfgRO := filepath.Join(dir, "ro.yaml")
+	_ = os.WriteFile(cfgRO, []byte("registries:\n- name: dst\n  url: "+dst.URL()+"\n  readOnly: true\n"), 0o600)
+	if r := runCLI(t, envs, "", "-c", cfgRO, "pull", src.URL()+"/team/app:v1", "x:y", "--to", "dst",
+		"--source-username", src.Username, "--source-password", src.Password, "-q"); r.code != 1 || !strings.Contains(r.stderr, "readOnly") {
+		t.Fatalf("read-only target: %+v", r)
+	}
+
+	// Multi-arch индекс + выбор платформы.
+	src.SeedIndex("team/multi", "latest", "amd64", "arm64")
+	r = runCLI(t, envs, "", "-c", cfg, "pull", src.URL()+"/team/multi:latest", "imported/single:latest", "--to", "dst",
+		"--platform", "linux/arm64", "--source-username", src.Username, "--source-password", src.Password, "-q")
+	if r.code != 0 {
+		t.Fatalf("pull platform: %+v", r)
+	}
+	mm, err := dst.Manifest("imported/single", "latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mn struct {
+		Config struct {
+			Digest string `json:"digest"`
+		} `json:"config"`
+	}
+	if json.Unmarshal(mm, &mn) != nil || !strings.Contains(string(dst.Blob(mn.Config.Digest)), `"architecture":"arm64"`) {
+		t.Fatalf("expected arm64 config: %s", mm)
+	}
+}

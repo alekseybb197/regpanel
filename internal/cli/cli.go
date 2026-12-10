@@ -45,6 +45,7 @@ const usage = `regpanel — веб-панель и CLI для Docker Registry (D
   layer <repo@digest> -o файл   выгрузить слой (блоб)
   import <файл.tar> <repo:tag>  загрузить образ из архива [--platform] [--source ref]
   copy <src-ref> <dst-repo:tag> --to <реестр>  скопировать образ в другой реестр [--platform]
+  pull <внешняя-ссылка> <dst-repo:tag> --to <реестр>  импортировать образ из внешнего реестра (Docker Hub, ghcr.io, приватный) [--platform]
   delete <repo:tag|repo@digest> удалить тег или манифест из реестра [-y]
   check-config                  проверить конфигурацию
   healthcheck [--url URL]       проверить /healthz запущенного сервиса (для Docker HEALTHCHECK)
@@ -133,7 +134,7 @@ func run(ctx context.Context, args []string, e env) int {
 		err = cmdManifest(ctx, g, cargs, e, false)
 	case "config":
 		err = cmdManifest(ctx, g, cargs, e, true)
-	case "export", "pull":
+	case "export":
 		err = cmdExport(ctx, g, cargs, e)
 	case "layer", "blob":
 		err = cmdLayer(ctx, g, cargs, e)
@@ -141,6 +142,8 @@ func run(ctx context.Context, args []string, e env) int {
 		err = cmdImport(ctx, g, cargs, e)
 	case "copy", "cp":
 		err = cmdCopy(ctx, g, cargs, e)
+	case "pull":
+		err = cmdPull(ctx, g, cargs, e)
 	case "delete", "rm":
 		err = cmdDelete(ctx, g, cargs, e)
 	case "check-config":
@@ -794,6 +797,88 @@ func cmdCopy(ctx context.Context, g globals, args []string, e env) error {
 		return writeJSON(e.stdout, res)
 	}
 	fmt.Fprintf(e.stdout, "copied %s → %s (digest %s, pushed %d blobs / %s, existing %d)\n",
+		res.Source, res.Target, res.Digest, res.BlobsPushed, humanSize(res.BytesPushed), res.BlobsSkipped)
+	return nil
+}
+
+// cmdPull импортирует образ из произвольного внешнего реестра (Docker Hub,
+// ghcr.io, quay.io, приватный реестр) в реестр-приёмник (--to). Источник задаётся
+// ссылкой (nginx:1.25, ghcr.io/owner/app:1, https://host/repo:tag); креды
+// задаются разово через флаги и не сохраняются. CLI запускается оператором на
+// своей машине, поэтому SSRF-щит панели не применяется.
+func cmdPull(ctx context.Context, g globals, args []string, e env) error {
+	fs := flag.NewFlagSet("pull", flag.ContinueOnError)
+	plat := platformFlag(fs)
+	to := fs.String("to", "", "реестр-приёмник из конфигурации (обязательно)")
+	quiet := fs.Bool("q", false, "не выводить прогресс")
+	srcUser := fs.String("source-username", "", "учётная запись внешнего реестра (разово)")
+	srcPass := fs.String("source-password", "", "пароль внешнего реестра (разово; flag или env REGPANEL_SOURCE_PASSWORD)")
+	srcToken := fs.String("source-token", "", "статический bearer-токен внешнего реестра (разово)")
+	srcInsecure := fs.Bool("insecure-source", false, "не проверять TLS-сертификат внешнего реестра")
+	srcCA := fs.String("source-ca", "", "файл CA для внешнего реестра")
+	pos, err := parse(fs, args, e)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 || *to == "" {
+		return usagef("использование: pull <src-ref|url> <dst-repo:tag> --to <реестр> [--platform os/arch] [--source-username U --source-password P] [--source-token T] [--insecure-source] [--source-ca файл]")
+	}
+	if *srcPass == "" {
+		*srcPass = e.getenv("REGPANEL_SOURCE_PASSWORD")
+	}
+	src, err := registry.ParseImageSource(pos[0])
+	if err != nil {
+		return usageError{err.Error()}
+	}
+	dref, err := registry.ParseReference(pos[1], "")
+	if err != nil || dref.Tag == "" || dref.Digest != "" {
+		return usagef("приёмник должен иметь вид repo:tag")
+	}
+	p, err := parsePlatform(*plat)
+	if err != nil {
+		return err
+	}
+	l, _, err := loadConfig(g, e)
+	if err != nil {
+		return err
+	}
+	if _, ok := l.Config.Registry(*to); !ok {
+		return usagef("реестр-приёмник %q не найден в конфигурации", *to)
+	}
+	regs, _, err := server.BuildRegistries(l.Config, "regpanel-cli/"+version.Version)
+	if err != nil {
+		return err
+	}
+	dst := regs[*to]
+	if dst == nil {
+		return usagef("реестр-приёмник %q не найден в конфигурации", *to)
+	}
+	if dst.ReadOnly() {
+		return errors.New("реестр-приёмник в конфигурации запрещён для записи (readOnly: true)")
+	}
+	srcClient, err := registry.New(registry.Options{
+		URL: src.URL, Name: src.Name, PullHost: src.PullHost,
+		Username: *srcUser, Password: *srcPass, Token: *srcToken,
+		Insecure: *srcInsecure, CAFile: *srcCA,
+	})
+	if err != nil {
+		return err
+	}
+	// Проверка подключения и кредов до начала переноса (внешний реестр не в конфиге).
+	if err := srcClient.Ping(ctx); err != nil {
+		return err
+	}
+	res, err := registry.CopyImage(ctx, srcClient, src.Repo, src.Ref, dst, registry.CopyOptions{
+		TargetRepo: dref.Repository, TargetTag: dref.Tag, Platform: p,
+		Progress: progressPrinter(e, !*quiet),
+	})
+	if err != nil {
+		return err
+	}
+	if g.json {
+		return writeJSON(e.stdout, res)
+	}
+	fmt.Fprintf(e.stdout, "imported %s → %s (digest %s, pushed %d blobs / %s, existing %d)\n",
 		res.Source, res.Target, res.Digest, res.BlobsPushed, humanSize(res.BytesPushed), res.BlobsSkipped)
 	return nil
 }
