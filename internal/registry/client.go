@@ -20,6 +20,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -40,6 +41,9 @@ type Options struct {
 	UserAgent string
 	// Transport — подмена транспорта (тесты).
 	Transport http.RoundTripper
+	// HostGuard — ограничение адресов внешнего источника (защита от SSRF).
+	// Проверяется при установке каждого соединения (в т.ч. bearer-realm).
+	HostGuard *HostGuard
 }
 
 // Client — клиент одного реестра. Безопасен для конкурентного использования.
@@ -100,7 +104,7 @@ func New(o Options) (*Client, error) {
 		}
 		rt = &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
-			DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			DialContext:           guardedDialer(o.HostGuard),
 			TLSClientConfig:       tlsCfg,
 			TLSHandshakeTimeout:   15 * time.Second,
 			ResponseHeaderTimeout: o.Timeout,
@@ -118,6 +122,28 @@ func New(o Options) (*Client, error) {
 		auth:   newAuthenticator(o.Username, o.Password, o.Token),
 	}
 	return c, nil
+}
+
+// guardedDialer возвращает функцию DialContext с контролем адресов внешнего
+// источника. Control получает уже резолвнутый адрес, поэтому проверка allowlist
+// по имени выполняется здесь — до разрешения DNS: исключениям разрешены и
+// внутренние адреса.
+func guardedDialer(g *HostGuard) func(ctx context.Context, network, address string) (net.Conn, error) {
+	base := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	if g == nil {
+		return base.DialContext
+	}
+	checked := *base // тот же диалер, но с адресным контролем
+	checked.Control = g.Control
+	checked.ControlContext = func(_ context.Context, network, address string, c syscall.RawConn) error {
+		return g.Control(network, address, c)
+	}
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		if host, _, err := net.SplitHostPort(address); err == nil && g.AllowsHost(host) {
+			return base.DialContext(ctx, network, address)
+		}
+		return checked.DialContext(ctx, network, address)
+	}
 }
 
 // checkRedirect ограничивает редиректы и запрещает понижение https → http.
