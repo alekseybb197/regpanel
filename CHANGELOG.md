@@ -27,8 +27,19 @@
   `--json`) и HTTP API (`POST /api/registries/{reg}/copy`); уже имеющиеся в приёмнике
   блобы пропускаются, копирование внутри одного реестра работает как перетегирование.
 - Несколько реестров; Basic/Bearer аутентификация к реестрам, CA, `readOnly`.
+- Импорт образа из внешнего реестра, не описанного в конфигурации (Docker Hub,
+  ghcr.io, quay.io, приватный с логином/паролем или токеном): краткие имена Docker Hub
+  (`nginx` → `docker.io/library/nginx`), разовые учётные данные, которые нигде не
+  сохраняются. Веб (кнопка в шапке и пункт контекстного меню «Импорт из внешнего
+  реестра…»), CLI (`pull <ссылка> <dst-repo:tag> --to <реестр>`, `--json`) и HTTP API
+  (`POST /api/registries/{reg}/pull`). Защита от SSRF (`HostGuard`): запрещены
+  loopback, приватные и link-local адреса — и при проверке URL, и при каждом коннекте
+  по резолвнутому IP (защита от DNS-rebinding); исключения —
+  `server.externalRegistries.allowedHosts`, полное разрешение внутренних адресов —
+  `allowPrivate`, отключение функции — `enabled: false`.
 - CLI: `serve`, `registries`, `repos`, `tags`, `manifest`, `config`, `export`, `layer`,
-  `import`, `delete`, `check-config`, `hash-password`, `healthcheck`, `version`.
+  `import`, `copy`, `pull`, `delete`, `check-config`, `hash-password`, `healthcheck`,
+  `version`.
 - Конфигурация в YAML (файлы и каталоги, слияние, `${ENV}`), горячее применение
   изменений с откатом, SIGHUP.
 - Доступ к панели: localhost по умолчанию, HTTP Basic (пароль, файл, PBKDF2),

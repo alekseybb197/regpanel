@@ -3,7 +3,7 @@
 ## Интерфейс
 
 ```text
-┌ regpanel ● [реестр ▾] [ фильтр ……………… ]                      ↻  ⇪  ◐ ┐
+┌ regpanel ● [реестр ▾] [ фильтр ……………… ]                  ↻  ⇪  ⬇☁  ◐ ┐
 ├──────────────────────┬──────────────────────────────────────────────────┤
 │ РЕПОЗИТОРИИ      42  │ реестр / team/api                                │
 │ ▾ team/api        7  │ team/api:1.4.2                                   │
@@ -38,6 +38,7 @@
   браузере. Ширина левой панели меняется перетаскиванием разделителя (или ←/→ на нём).
 
 Горячие клавиши: `/` — фильтр, `R` — обновить каталог, `U` — загрузить образ,
+`I` — импорт из внешнего реестра,
 `↑/↓` — по списку, `→/←` — раскрыть/свернуть, `Enter` — открыть,
 `Shift+F10` или клавиша меню — контекстное меню, `Esc` — закрыть меню.
 
@@ -81,6 +82,44 @@ regpanel -r staging copy team/api:multi team/api:arm64 --to prod --platform linu
 Требования: у реестра-приёмника не должно быть `readOnly: true`; права на
 `push` в целевой репозиторий.
 
+### Импорт образа из внешнего реестра
+
+Кнопка ⬇☁ в шапке (или `I`, или пункт контекстного меню репозитория «Импорт из
+внешнего реестра…») загружает образ из
+реестра, не описанного в конфигурации: Docker Hub, ghcr.io, quay.io или
+приватного. Источник задаётся ссылкой:
+
+```text
+nginx:1.25                          # docker.io/library/nginx:1.25 (Docker Hub)
+bitnami/redis                       # docker.io/bitnami/redis:latest
+ghcr.io/owner/app:1                 # реестр с доменом
+registry.corp:5000/app@sha256:…     # хост с портом, по digest
+https://mirror.corp/base/app:2      # полный URL
+localhost:5000/app                  # loopback-хост (только через allowlist/allowPrivate)
+```
+
+Учётные данные приватного источника (пользователь/пароль или токен) вводятся в
+диалоге разово и не сохраняются: клиент источника существует только на время
+операции. Импорт выполняется серверно, как копирование, — digest сохраняется
+бит-в-бит, блобы дедуплицируются, платформа выбирается опционально.
+
+Адреса источников проверяются щитом SSRF: loopback, приватные (RFC1918/ULA) и
+link-local адреса запрещены, кроме хостов из `server.externalRegistries.allowedHosts`
+или при `allowPrivate: true` (см. `docs/configuration.md`). Политика отключается
+целиком параметром `server.externalRegistries.enabled: false`.
+
+Из CLI — команда `pull` (креды через флаги или `REGPANEL_SOURCE_PASSWORD`; щит
+SSRF не применяется — CLI запускается оператором на своей машине):
+
+```bash
+regpanel pull nginx:1.25 team/nginx:1.25 --to main
+regpanel pull ghcr.io/owner/app:1 mirror/app:1 --to main
+regpanel pull mirror.corp/app@sha256:… mirror/app:pinned --to main
+regpanel pull registry.corp:5000/team/app:2 team/app:2 --to main \
+    --source-username dev --source-password 's3cret'
+regpanel pull team/api:multi team/api:arm64 --to main --platform linux/arm64
+```
+
 ### Удаление тега и манифеста
 
 В контекстном меню тега — «Удалить тег…», в меню платформы (для индекса) —
@@ -120,6 +159,7 @@ zot). Удаление по тегу сначала резолвит тег в d
 | `GET /api/registries/{reg}/download/image` | `repo`, `ref`, [`platform`=`os/arch[/variant]`] | `application/x-tar` |
 | `POST /api/registries/{reg}/upload` | `repo`, `tag`, [`platform`, `source`]; тело — архив | `{"format","digest","mediaType","reference","blobsPushed","blobsSkipped","bytesPushed"}` |
 | `POST /api/registries/{reg}/copy` | `repo`, `ref` (тег или digest), `target` (реестр-приёмник), [`dstRepo`, `dstTag`, `platform`]; `{reg}` — источник | `{"source","target","digest","mediaType","blobsPushed","blobsSkipped","bytesPushed"}` |
+| `POST /api/registries/{reg}/pull` | JSON-тело: `source` (ссылка на образ), [`username`, `password`, `token`, `insecure`, `repo`, `tag`, `platform`]; `{reg}` — приёмник; креды передаются в теле и не сохраняются | `{"source","target","digest","mediaType","blobsPushed","blobsSkipped","bytesPushed"}` |
 | `DELETE /api/registries/{reg}/tag` | `repo`, `tag` | `{"repository","tag","digest"}` |
 | `DELETE /api/registries/{reg}/manifest` | `repo`, `ref` (digest) | `{"repository","reference"}` |
 
@@ -138,4 +178,7 @@ curl -fsS "${A[@]}" "$P/api/registries/main/tags?repo=team/api" | jq -r '.tags[]
 curl -fsS "${A[@]}" -OJ "$P/api/registries/main/download/image?repo=team/api&ref=1.4.2&platform=linux/arm64"
 curl -fsS "${A[@]}" -H 'X-Regpanel-Request: 1' -H 'Content-Type: application/x-tar' \
      --data-binary @myapp.tar "$P/api/registries/main/upload?repo=team/myapp&tag=1.0"
+curl -fsS "${A[@]}" -H 'X-Regpanel-Request: 1' -H 'Content-Type: application/json' \
+     -d '{"source":"nginx:1.25","repo":"team/nginx","tag":"1.25"}' \
+     "$P/api/registries/main/pull"
 ```

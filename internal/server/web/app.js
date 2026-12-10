@@ -88,6 +88,20 @@
     return body;
   }
 
+  // Изменяющий запрос с JSON-телом (креды не должны попадать в query).
+  async function apiMutateJSON(method, path, payload) {
+    const res = await fetch(new URL(regPath(path), location.origin), {
+      method,
+      headers: { Accept: "application/json", "Content-Type": "application/json", "X-Regpanel-Request": "1" },
+      credentials: "same-origin",
+      body: JSON.stringify(payload),
+    });
+    let body = null;
+    try { body = await res.json(); } catch { /* не JSON */ }
+    if (!res.ok) throw new Error((body && body.error) || `${res.status} ${res.statusText}`);
+    return body;
+  }
+
   function download(path, params) {
     const url = new URL(regPath(path), location.origin);
     for (const [k, v] of Object.entries(params)) if (v) url.searchParams.set(k, v);
@@ -294,6 +308,8 @@
     const ro = currentReg()?.readOnly;
     $("#btn-upload").disabled = !!ro;
     $("#btn-upload").title = ro ? "Реестр только для чтения" : "Загрузить образ (U)";
+    $("#btn-pull").disabled = !!ro || !pullEnabled;
+    $("#btn-pull").title = ro ? "Реестр только для чтения" : (pullEnabled ? "Импорт из внешнего реестра (I)" : "Импорт из внешних реестров отключён (server.externalRegistries.enabled)");
     renderEmptyDetails();
     ping();
     loadCatalog();
@@ -582,6 +598,7 @@
         { label: "Обновить теги", action: () => { state.expanded.add(repo); loadTags(repo, true); renderTree(); } },
         "-",
         { label: "Загрузить образ сюда…", disabled: ro, action: () => openUpload(repo) },
+        { label: "Импорт из внешнего реестра…", disabled: ro || !pullEnabled, action: () => openPull(repo) },
         { label: "Копировать имя", action: () => copy(repo) },
         { label: "Копировать pull-адрес", action: () => copy(`${currentReg()?.pullHost}/${repo}`) },
       ]];
@@ -682,12 +699,14 @@
     filterTimer = setTimeout(() => { state.filter = e.target.value.trim().toLowerCase(); renderTree(); }, 120);
   });
   document.addEventListener("keydown", (e) => {
-    const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName) || $("#upload-dialog").open;
+    const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName) ||
+      $("#upload-dialog").open || $("#pull-dialog").open || $("#copy-dialog").open || $("#delete-dialog").open;
     if (typing) { if (e.key === "Escape" && document.activeElement === $("#filter")) $("#filter").blur(); return; }
     if (e.key === "/") { e.preventDefault(); $("#filter").focus(); }
     else if (e.ctrlKey || e.metaKey || e.altKey) return;
     else if (e.key === "r" || e.key === "R") { e.preventDefault(); loadCatalog(); }
     else if ((e.key === "u" || e.key === "U") && !currentReg()?.readOnly) { e.preventDefault(); openUpload(); }
+    else if (e.key === "i" || e.key === "I") { e.preventDefault(); openPull(); }
   });
   $("#btn-refresh").addEventListener("click", () => { state.tags.clear(); loadCatalog(); ping(); });
   $("#registry").addEventListener("change", (e) => selectRegistry(e.target.value));
@@ -741,6 +760,7 @@
     (repo ? $("#up-file") : $("#up-repo")).focus();
   }
   $("#btn-upload").addEventListener("click", () => openUpload());
+  $("#btn-pull").addEventListener("click", () => openPull());
   $("#up-cancel").addEventListener("click", () => { if (xhr) xhr.abort(); dlg.close(); });
   dlg.addEventListener("cancel", () => { if (xhr) xhr.abort(); });
 
@@ -851,6 +871,59 @@
       .finally(() => { $("#copy-submit").disabled = false; });
   });
 
+  // ------------------------------------------------------- импорт извне (pull)
+
+  const pullDlg = $("#pull-dialog");
+  let pullEnabled = true; // server.externalRegistries.enabled
+
+  // openPull открывает диалог импорта; repo предзаполняет целевой репозиторий.
+  function openPull(repo) {
+    if (!pullEnabled) { toast("Импорт из внешних реестров отключён в конфигурации", "err"); return; }
+    if (currentReg()?.readOnly) { toast("Реестр только для чтения", "err"); return; }
+    $("#pull-source").value = "";
+    $("#pull-repo").value = repo ? repo : "";
+    $("#pull-tag").value = "";
+    $("#pull-username").value = "";
+    $("#pull-password").value = "";
+    $("#pull-token").value = "";
+    $("#pull-platform").value = "";
+    $("#pull-insecure").checked = false;
+    $("#pull-message").textContent = "";
+    $("#pull-submit").disabled = false;
+    pullDlg.showModal();
+    $("#pull-source").focus();
+  }
+  $("#pull-cancel").addEventListener("click", () => pullDlg.close());
+
+  $("#pull-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const source = $("#pull-source").value.trim();
+    const repo = $("#pull-repo").value.trim();
+    const tag = $("#pull-tag").value.trim();
+    const username = $("#pull-username").value.trim();
+    const password = $("#pull-password").value;
+    const token = $("#pull-token").value;
+    const platform = $("#pull-platform").value.trim();
+    const insecure = $("#pull-insecure").checked;
+    const msg = $("#pull-message");
+    if (!source || !repo) { msg.textContent = "Укажите источник и целевой репозиторий"; return; }
+    const payload = { source, repo, tag, platform, insecure };
+    if (token) payload.token = token;
+    else if (username || password) { payload.username = username; payload.password = password; }
+    $("#pull-submit").disabled = true;
+    msg.textContent = "Импорт…";
+    apiMutateJSON("POST", "pull", payload)
+      .then((body) => {
+        pullDlg.close();
+        toast(`Импортировано ${body.target} (${shortDigest(body.digest)}): новых блобов ${body.blobsPushed}, уже было ${body.blobsSkipped}`, "ok");
+        state.tags.delete(repo);
+        state.expanded.add(repo);
+        loadCatalog().then(() => loadTags(repo, true));
+      })
+      .catch((err) => { msg.textContent = "Ошибка: " + err.message; })
+      .finally(() => { $("#pull-submit").disabled = false; });
+  });
+
   // ---------------------------------------------------------------- удаление
 
   const delDlg = $("#delete-dialog");
@@ -933,6 +1006,11 @@
       return;
     }
     const info = state.info;
+    pullEnabled = info.externalImport !== false;
+    if (!pullEnabled) {
+      $("#btn-pull").disabled = true;
+      $("#btn-pull").title = "Импорт из внешних реестров отключён (server.externalRegistries.enabled)";
+    }
     document.title = info.title;
     $("#title").textContent = info.title;
     $("#version").textContent = info.version ? (/^\d/.test(info.version.replace(/^v/, "")) ? "v" + info.version.replace(/^v/, "") : info.version) : "";
