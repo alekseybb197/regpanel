@@ -75,7 +75,7 @@ flowchart LR
 | Job | Содержимое |
 |---|---|
 | Lint | `gofmt`, `go vet` (включая `-tags e2e`), `staticcheck`, `govulncheck`, синтаксис `app.js` |
-| Unit tests | `go test -race` на Ubuntu и macOS, покрытие в summary, 30 с fuzz парсера |
+| Unit tests | `go test -race` на Ubuntu, покрытие в summary, 30 с fuzz парсера |
 | Cross build | `goreleaser build --snapshot` — все целевые ОС/архитектуры |
 
 `.github/workflows/release.yml` — по тегу `vX.Y.Z`: тот же CI как reusable workflow,

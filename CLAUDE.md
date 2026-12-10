@@ -36,7 +36,7 @@ SKIP_DOCKER_LOAD=1 test/stand/run.sh                  # e2e без pull busybox 
 ```
 
 CI (`.github/workflows/ci.yml`): Lint (gofmt, go vet с `-tags e2e`, staticcheck,
-govulncheck, синтаксис `app.js`), Unit tests (Ubuntu + macOS, fuzz), Cross build
+govulncheck, синтаксис `app.js`), Unit tests (Ubuntu, fuzz), Cross build
 (goreleaser snapshot). Не запускается при изменениях только в не кодовых файлах
 (`docs/`, `deploy/`, `examples/`, `test/stand/`, `*.md`, шаблоны `.github`). Релиз —
 по тегу `vX.Y.Z` (`.github/workflows/release.yml`).

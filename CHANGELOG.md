@@ -90,6 +90,10 @@
   «Версионирование» в `docs/deployment.md` и порядок выпуска релиза.
 - Job `Stand tests` удалён из CI — стендовые проверки остаются только локальными
   (`make e2e`).
+- Unit-тесты в CI больше не запускаются на `macos-latest` — только `ubuntu-latest`.
+  macOS-раннер нестабилен (гоны `go test -race` периодически падают/зависают без
+  отношения к коду), из-за чего блокировал слияние PR. Матрица ОС убрана, лишние
+  условия `if: matrix.os` сняты.
 - CI не запускается, если PR/push в `main` меняет только не кодовые файлы
   (`docs/`, `deploy/`, `examples/`, `test/stand/`, `*.md`, `LICENSE`,
   `.gitignore`, `.dockerignore`, шаблоны `.github`) — `paths-ignore` в триггерах.

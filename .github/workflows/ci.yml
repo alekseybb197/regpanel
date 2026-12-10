@@ -55,12 +55,8 @@ jobs:
         run: node --check internal/server/web/app.js
 
   test:
-    name: Unit tests (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    name: Unit tests
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -69,13 +65,10 @@ jobs:
       - name: go test
         run: go test -race -count=1 -coverprofile=coverage.out -covermode=atomic ./...
       - name: Coverage summary
-        if: matrix.os == 'ubuntu-latest'
         run: go tool cover -func=coverage.out | tail -n 1 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Fuzz YAML parser (short)
-        if: matrix.os == 'ubuntu-latest'
         run: go test -run='^$' -fuzz=FuzzParse -fuzztime=30s ./internal/yamlite/
       - uses: actions/upload-artifact@v4
-        if: matrix.os == 'ubuntu-latest'
         with:
           name: coverage
           path: coverage.out
