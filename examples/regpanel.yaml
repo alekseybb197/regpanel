@@ -61,6 +61,7 @@ log:
 ui:
   title: regpanel
   theme: auto                   # auto | light | dark — по умолчанию для новых пользователей
+  language: en                  # en | ru | zh — по умолчанию, выбор в шапке хранится в браузере
 
 watch:
   enabled: true                 # перечитывать файлы при изменении

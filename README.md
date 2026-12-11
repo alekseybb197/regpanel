@@ -31,8 +31,9 @@ utility and as a service — standalone or as a sidecar next to the registry.
 - **Panel access**: localhost without authentication by default; HTTP Basic (plain
   password, file or PBKDF2 hash); HTTP or HTTPS with your own certificate or an
   automatically generated self-signed one.
-- **UI**: light/dark theme, list panel + details panel, right-click operations,
-  keyboard navigation.
+- **UI**: light/dark theme, English/Russian/Chinese interface switcher (default set
+  by `ui.language`, the choice is remembered in the browser), list panel + details
+  panel, right-click operations, keyboard navigation.
 
 ![Panel](docs/img/ui-light.png)
 
