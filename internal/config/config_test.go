@@ -35,6 +35,9 @@ func TestDefaults(t *testing.T) {
 	if c.UI.Theme != "auto" {
 		t.Fatalf("ui.theme default = %q, want auto", c.UI.Theme)
 	}
+	if c.UI.Language != "en" {
+		t.Fatalf("ui.language default = %q, want en", c.UI.Language)
+	}
 }
 
 func TestUITheme(t *testing.T) {
@@ -45,6 +48,18 @@ func TestUITheme(t *testing.T) {
 		}
 		if l.Config.UI.Theme != want {
 			t.Fatalf("theme = %q, want %q", l.Config.UI.Theme, want)
+		}
+	}
+}
+
+func TestUILanguage(t *testing.T) {
+	for _, want := range []string{"en", "ru", "zh"} {
+		l, err := LoadBytes([]byte("ui: {language: " + want + "}\n"))
+		if err != nil {
+			t.Fatalf("language %q: %v", want, err)
+		}
+		if l.Config.UI.Language != want {
+			t.Fatalf("language = %q, want %q", l.Config.UI.Language, want)
 		}
 	}
 }
@@ -64,6 +79,7 @@ func TestValidation(t *testing.T) {
 		"unknown field":   "server: {lisen: ':80'}\n",
 		"bad level":       "log: {level: trace}\n",
 		"bad theme":       "ui: {theme: neon}\n",
+		"bad language":    "ui: {language: de}\n",
 		"bad size":        "server: {maxUploadSize: 10XB}\n",
 		"watch too often": "watch: {interval: 10ms}\n",
 	}

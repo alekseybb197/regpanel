@@ -126,6 +126,8 @@ type Log struct {
 type UI struct {
 	Title string `yaml:"title"`
 	Theme string `yaml:"theme"` // auto|light|dark — тема по умолчанию
+	// Language — язык интерфейса панели: en|ru|zh.
+	Language string `yaml:"language"`
 }
 
 // Watch — отслеживание изменений конфигурации.
@@ -239,6 +241,9 @@ func (c *Config) ApplyDefaults() {
 	if c.UI.Theme == "" {
 		c.UI.Theme = "auto"
 	}
+	if c.UI.Language == "" {
+		c.UI.Language = "en"
+	}
 	if c.Watch.Interval == 0 {
 		c.Watch.Interval = DefaultWatchInterval
 	}
@@ -351,6 +356,11 @@ func (c *Config) Validate() error {
 	case "auto", "light", "dark":
 	default:
 		add("ui.theme: must be auto|light|dark")
+	}
+	switch c.UI.Language {
+	case "en", "ru", "zh":
+	default:
+		add("ui.language: must be en|ru|zh")
 	}
 	seenHosts := map[string]bool{}
 	for i, h := range c.Server.ExternalRegistries.AllowedHosts {
