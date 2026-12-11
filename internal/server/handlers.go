@@ -129,9 +129,10 @@ func errorStatus(err error) int {
 }
 
 // deleteError дополняет отказ реестра (405) подсказкой о настройке удаления.
+// Текст — английский: сообщения ошибок API не локализуются (единый источник с CLI).
 func deleteError(err error) error {
 	if registry.StatusCode(err) == http.StatusMethodNotAllowed {
-		return fmt.Errorf("%w (удаление в реестре может быть отключено: для registry включите storage.delete.enabled / REGISTRY_STORAGE_DELETE_ENABLED=true, для zot — удаление включено по умолчанию)", err)
+		return fmt.Errorf("%w (deletion may be disabled in the registry: for registry enable storage.delete.enabled / REGISTRY_STORAGE_DELETE_ENABLED=true; zot allows deletion by default)", err)
 	}
 	return err
 }
@@ -238,6 +239,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"title":          st.cfg.UI.Title,
 		"theme":          st.cfg.UI.Theme,
+		"language":       st.cfg.UI.Language,
 		"version":        s.version,
 		"registries":     regs,
 		"user":           user,

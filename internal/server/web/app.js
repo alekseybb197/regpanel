@@ -5,6 +5,7 @@
 
 (() => {
   const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => document.querySelectorAll(sel);
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -16,6 +17,31 @@
     get(k, d) { try { const v = localStorage.getItem("regpanel." + k); return v === null ? d : v; } catch { return d; } },
     set(k, v) { try { localStorage.setItem("regpanel." + k, v); } catch { /* приватный режим */ } },
   };
+
+  // ---------------------------------------------------------------- i18n
+
+  const LANGS = ["en", "ru", "zh"];
+  // Пока не получено /api/info: либо сохранённый в браузере выбор, либо en.
+  // В init язык уточняется (приоритет: localStorage > ui.language конфига).
+  let lang = LANGS.includes(store.get("lang", "")) ? store.get("lang", "") : "en";
+  // t — перевод по ключу с фолбэком на en (на сам ключ — нет: пустая строка
+  // заметнее, чем «сырой ключ» в интерфейсе). Параметры — {name} в тексте.
+  function t(key, params) {
+    const dict = (window.REGPANEL_I18N || {})[lang] || {};
+    let s = dict[key];
+    if (s === undefined) s = (window.REGPANEL_I18N || {}).en[key];
+    if (s === undefined) return "";
+    if (params) for (const [k, v] of Object.entries(params)) s = s.replaceAll("{" + k + "}", String(v));
+    return s;
+  }
+  // applyStaticI18n — разовая перерисовка static-текстов разметки (data-i18n*).
+  // При смене языка страница перезагружается, поэтому частичного перевода не бывает.
+  function applyStaticI18n() {
+    $$("[data-i18n]").forEach((n) => { n.textContent = t(n.dataset.i18n); });
+    $$("[data-i18n-placeholder]").forEach((n) => { n.setAttribute("placeholder", t(n.dataset.i18nPlaceholder)); });
+    $$("[data-i18n-title]").forEach((n) => { n.setAttribute("title", t(n.dataset.i18nTitle)); });
+    $$("[data-i18n-aria]").forEach((n) => { n.setAttribute("aria-label", t(n.dataset.i18nAria)); });
+  }
 
   const state = {
     info: null,
@@ -49,16 +75,16 @@
   const fmtDate = (s) => {
     if (!s) return "—";
     const d = new Date(s);
-    return isNaN(d) ? s : d.toLocaleString();
+    return isNaN(d) ? s : d.toLocaleString(lang === "zh" ? "zh-CN" : lang);
   };
   const isDigest = (r) => /^sha(256|512):/.test(r);
 
   function status(text) { $("#status-text").textContent = text || ""; }
 
   function toast(msg, kind = "") {
-    const t = el("div", "toast " + kind, msg);
-    $("#toasts").appendChild(t);
-    setTimeout(() => t.remove(), kind === "err" ? 9000 : 4000);
+    const node = el("div", "toast " + kind, msg);
+    $("#toasts").appendChild(node);
+    setTimeout(() => node.remove(), kind === "err" ? 9000 : 4000);
   }
 
   async function api(path, params) {
@@ -123,7 +149,7 @@
         if (onEvent) onEvent(ev);
       }
     }
-    throw new Error("сервер закрыл ответ без результата");
+    throw new Error(t("stream.noResult"));
   }
 
   // runCopyPull запускает копирование/импорт с лентой прогресса: счётчики
@@ -139,10 +165,11 @@
       return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
     };
     const render = () => {
-      message.textContent =
-        `загружено ${counters.blob} · уже было ${counters.skip}` +
-        (counters.manifest ? ` · манифестов ${counters.manifest}` : "") +
-        ` · ${fmtSize(bytes)} · ${fmtTime(Date.now() - t0)}`;
+      message.textContent = t("progress.counters", {
+        blob: counters.blob, skip: counters.skip,
+        manifests: counters.manifest ? t("progress.manifests", { n: counters.manifest }) : "",
+        size: fmtSize(bytes), time: fmtTime(Date.now() - t0),
+      });
     };
     const stop = () => {
       clearInterval(timer);
@@ -163,7 +190,7 @@
       .catch((err) => {
         stop();
         if (err && err.name === "AbortError") return; // отменено пользователем
-        message.textContent = "Ошибка: " + err.message;
+        message.textContent = t("error.prefix", { msg: err.message });
       });
     return { abort: () => { stop(); ctrl.abort(); } };
   }
@@ -178,7 +205,7 @@
     document.body.appendChild(a);
     a.click();
     a.remove();
-    toast("Загрузка началась: " + (params.ref || params.digest || ""));
+    toast(t("toast.downloaded", { name: params.ref || params.digest || "" }));
   }
 
   async function copy(text, what) {
@@ -195,9 +222,9 @@
         document.execCommand("copy");
         ta.remove();
       }
-      toast("Скопировано: " + (what || text), "ok");
+      toast(t("toast.copyOk", { what: what || text }), "ok");
     } catch (e) {
-      toast("Не удалось скопировать: " + e.message, "err");
+      toast(t("toast.copyFail", { msg: e.message }), "err");
     }
   }
 
@@ -207,16 +234,34 @@
   // ---------------------------------------------------------------- тема
 
   const themes = ["auto", "light", "dark"];
-  function applyTheme(t) {
-    document.documentElement.dataset.theme = t;
-    document.querySelectorAll("#btn-theme .ti").forEach((g) => g.classList.toggle("hidden", !g.classList.contains("ti-" + t)));
-    $("#btn-theme").title = "Тема: " + ({ auto: "как в системе", light: "светлая", dark: "тёмная" })[t];
+  const themeName = (name) => ({
+    auto: t("theme.auto"), light: t("theme.light"), dark: t("theme.dark"),
+  })[name];
+  function applyTheme(name) {
+    document.documentElement.dataset.theme = name;
+    document.querySelectorAll("#btn-theme .ti").forEach((g) => g.classList.toggle("hidden", !g.classList.contains("ti-" + name)));
+    $("#btn-theme").title = t("theme.title", { theme: themeName(name) });
   }
   $("#btn-theme").addEventListener("click", () => {
     const cur = document.documentElement.dataset.theme;
     const next = themes[(themes.indexOf(cur) + 1) % themes.length];
     store.set("theme", next);
     applyTheme(next);
+  });
+
+  // Переключатель языка в шапке: текущий код как текст, клик — сохранить выбор
+  // и перезагрузить страницу (надёжнее инкрементальной перерисовки: все строки
+  // читаются один раз, частичного перевода не бывает). localStorage синхронен.
+  const langLabel = (l) => (l === "zh" ? "中" : l.toUpperCase());
+  function applyLang() {
+    document.documentElement.lang = lang;
+    $("#btn-lang").textContent = langLabel(lang);
+    $("#btn-lang").title = t("lang.title", { name: t("lang.name." + lang) });
+  }
+  $("#btn-lang").addEventListener("click", () => {
+    const next = LANGS[(LANGS.indexOf(lang) + 1) % LANGS.length];
+    store.set("lang", next);
+    location.reload();
   });
 
   // ---------------------------------------------------------------- дерево
@@ -260,7 +305,7 @@
         ul.setAttribute("role", "group");
         if (Array.isArray(tags)) {
           const list = m.tags || tags;
-          if (list.length === 0) ul.appendChild(el("li", "row-item note", "нет тегов"));
+          if (list.length === 0) ul.appendChild(el("li", "row-item note", t("note.noTags")));
           for (const t of list) {
             if (rows > MAX_ROWS) break;
             const tr = el("li", "row-item tag");
@@ -275,9 +320,9 @@
             rows++;
           }
         } else if (tags instanceof Error) {
-          ul.appendChild(el("li", "row-item note", "ошибка: " + tags.message));
+          ul.appendChild(el("li", "row-item note", t("note.error", { msg: tags.message })));
         } else {
-          ul.appendChild(el("li", "row-item note", "загрузка…"));
+          ul.appendChild(el("li", "row-item note", t("note.loading")));
         }
         li.appendChild(ul);
       }
@@ -286,10 +331,10 @@
     $("#repo-count").textContent = state.filter ? `${shown} / ${state.repos.length}` : String(state.repos.length);
     const empty = $("#list-empty");
     if (shown === 0) {
-      empty.textContent = state.repos.length ? "Ничего не найдено" : "Реестр пуст или каталог недоступен";
+      empty.textContent = state.repos.length ? t("list.noMatches") : t("list.registryEmpty");
       empty.classList.remove("hidden");
     } else empty.classList.add("hidden");
-    if (rows > MAX_ROWS) tree.appendChild(el("li", "row-item note", `показаны первые ${MAX_ROWS} строк — уточните фильтр`));
+    if (rows > MAX_ROWS) tree.appendChild(el("li", "row-item note", t("list.rowsLimit", { n: MAX_ROWS })));
   }
 
   async function loadTags(repo, force) {
@@ -332,21 +377,21 @@
 
   async function loadCatalog() {
     if (!state.registry) return;
-    status("Загрузка каталога…");
+    status(t("status.loadingCatalog"));
     $("#tree").textContent = "";
-    $("#tree").appendChild(el("li", "row-item note", "загрузка…"));
+    $("#tree").appendChild(el("li", "row-item note", t("note.loading")));
     const reg = state.registry;
     try {
       const r = await api(regPath("repositories"));
       if (reg !== state.registry) return;
       state.repos = r.repositories.slice().sort();
-      status(`${state.repos.length} репозиториев`);
+      status(t("status.repoCount", { n: state.repos.length }));
       renderTree();
     } catch (e) {
       state.repos = [];
       renderTree();
-      status("Ошибка каталога");
-      toast("Каталог: " + e.message, "err");
+      status(t("status.catalogError"));
+      toast(t("toast.catalog", { msg: e.message }), "err");
     }
   }
 
@@ -356,7 +401,7 @@
     try {
       const r = await api(regPath("ping"));
       dot.className = "status-dot " + (r.ok ? "ok" : "err");
-      dot.title = r.ok ? "Реестр доступен" : r.error;
+      dot.title = r.ok ? t("ping.ok") : r.error;
     } catch (e) {
       dot.className = "status-dot err";
       dot.title = e.message;
@@ -373,9 +418,9 @@
     state.view = null;
     const ro = currentReg()?.readOnly;
     $("#btn-upload").disabled = !!ro;
-    $("#btn-upload").title = ro ? "Реестр только для чтения" : "Загрузить образ (U)";
+    $("#btn-upload").title = ro ? t("upload.titleRo") : t("upload.title");
     $("#btn-pull").disabled = !!ro || !pullEnabled;
-    $("#btn-pull").title = ro ? "Реестр только для чтения" : (pullEnabled ? "Импорт из внешнего реестра (I)" : "Импорт из внешних реестров отключён (server.externalRegistries.enabled)");
+    $("#btn-pull").title = ro ? t("upload.titleRo") : (pullEnabled ? t("pull.title") : t("pull.titleDisabled"));
     renderEmptyDetails();
     ping();
     loadCatalog();
@@ -386,7 +431,7 @@
   function renderEmptyDetails() {
     const d = $("#details");
     d.textContent = "";
-    d.appendChild(el("div", "empty", "Выберите тег слева. Правая кнопка мыши — операции."));
+    d.appendChild(el("div", "empty", t("details.empty")));
   }
 
   async function openRef(repo, ref, parent) {
@@ -395,7 +440,7 @@
     renderTree();
     const d = $("#details");
     d.textContent = "";
-    d.appendChild(el("div", "empty", "Загрузка манифеста…"));
+    d.appendChild(el("div", "empty", t("details.loadingManifest")));
     const reg = state.registry;
     try {
       const v = await api(regPath("manifest"), { repo, ref });
@@ -440,7 +485,7 @@
     crumbs.appendChild(el("span", "", v.repository));
     if (state.parent) {
       crumbs.appendChild(el("span", "", "·"));
-      const back = el("a", "", "← к индексу " + (isDigest(state.parent) ? shortDigest(state.parent) : state.parent));
+      const back = el("a", "", t("backToIndex", { id: isDigest(state.parent) ? shortDigest(state.parent) : state.parent }));
       back.addEventListener("click", () => openRef(v.repository, state.parent));
       crumbs.appendChild(back);
     }
@@ -453,96 +498,96 @@
 
     const tb = el("div", "toolbar");
     const btn = (label, fn, primary) => { const b = el("button", "btn" + (primary ? " primary" : ""), label); b.addEventListener("click", fn); tb.appendChild(b); return b; };
-    if (v.kind === "image" || v.kind === "index") btn("Скачать образ", () => download("download/image", { repo: v.repository, ref: v.reference }), true);
-    btn("Скачать манифест", () => download("download/manifest", { repo: v.repository, ref: v.reference }));
-    btn("Копировать pull", () => copy("docker pull " + v.pullRef, "pull-команда"));
-    btn("Копировать digest", () => copy(v.digest, "digest"));
+    if (v.kind === "image" || v.kind === "index") btn(t("btn.downloadImage"), () => download("download/image", { repo: v.repository, ref: v.reference }), true);
+    btn(t("btn.downloadManifest"), () => download("download/manifest", { repo: v.repository, ref: v.reference }));
+    btn(t("btn.copyPull"), () => copy("docker pull " + v.pullRef, t("copy.what.pull")));
+    btn(t("btn.copyDigest"), () => copy(v.digest, t("copy.what.digest")));
     d.appendChild(tb);
 
     const tabs = el("div", "tabs");
-    const tabDefs = [["overview", "Обзор"], ["manifest", "Манифест"]];
-    if (v.kind === "image") tabDefs.push(["config", "Конфигурация"]);
+    const tabDefs = [["overview", t("tab.overview")], ["manifest", t("tab.manifest")]];
+    if (v.kind === "image") tabDefs.push(["config", t("tab.config")]);
     for (const [id, label] of tabDefs) {
-      const t = el("button", "tab" + (state.tab === id ? " active" : ""), label);
-      t.addEventListener("click", () => { state.tab = id; renderDetails(); });
-      tabs.appendChild(t);
+      const tab = el("button", "tab" + (state.tab === id ? " active" : ""), label);
+      tab.addEventListener("click", () => { state.tab = id; renderDetails(); });
+      tabs.appendChild(tab);
     }
     d.appendChild(tabs);
 
     if (state.tab === "manifest") { d.appendChild(jsonView(v.manifest)); return; }
     if (state.tab === "config") {
       if (v.config) d.appendChild(jsonView(v.config));
-      else d.appendChild(el("div", "error-box", v.configError || "конфигурация недоступна"));
+      else d.appendChild(el("div", "error-box", v.configError || t("config.unavailable")));
       return;
     }
 
-    const kind = { image: "образ", index: "multi-platform индекс", schema1: "Docker schema 1 (устаревший)", unknown: "неизвестный" }[v.kind];
+    const kind = { image: t("kind.image"), index: t("kind.index"), schema1: t("kind.schema1"), unknown: t("kind.unknown") }[v.kind];
     const pairs = [
       ["Digest", mono(v.digest)],
-      ["Тип", kind],
+      [t("kv.type"), kind],
       ["Media type", mono(v.mediaType)],
-      ["Размер манифеста", fmtSize(v.size)],
-      ["Pull", mono(v.pullRef)],
+      [t("kv.manifestSize"), fmtSize(v.size)],
+      [t("kv.pull"), mono(v.pullRef)],
     ];
-    if (v.kind === "image") pairs.push(["Размер слоёв", `${fmtSize(v.totalSize)} (${v.layers.length} сл., сжато)`]);
+    if (v.kind === "image") pairs.push([t("kv.layerSize"), t("kv.layerSizeValue", { size: fmtSize(v.totalSize), n: v.layers.length })]);
     let cfg = null;
     if (v.config && typeof v.config === "object") {
       cfg = v.config;
       const c = cfg.config || {};
-      pairs.push(["Платформа", [cfg.os, cfg.architecture, cfg.variant].filter(Boolean).join("/")]);
-      pairs.push(["Создан", fmtDate(cfg.created)]);
-      if (cfg.author) pairs.push(["Автор", cfg.author]);
-      if (c.User) pairs.push(["Пользователь", c.User]);
-      if (c.WorkingDir) pairs.push(["Рабочий каталог", mono(c.WorkingDir)]);
+      pairs.push([t("kv.platform"), [cfg.os, cfg.architecture, cfg.variant].filter(Boolean).join("/")]);
+      pairs.push([t("kv.created"), fmtDate(cfg.created)]);
+      if (cfg.author) pairs.push([t("kv.author"), cfg.author]);
+      if (c.User) pairs.push([t("kv.user"), c.User]);
+      if (c.WorkingDir) pairs.push([t("kv.workingDir"), mono(c.WorkingDir)]);
       if (c.Entrypoint) pairs.push(["Entrypoint", mono(JSON.stringify(c.Entrypoint))]);
       if (c.Cmd) pairs.push(["Cmd", mono(JSON.stringify(c.Cmd))]);
-      if (c.ExposedPorts) pairs.push(["Порты", chips(Object.keys(c.ExposedPorts))]);
+      if (c.ExposedPorts) pairs.push([t("kv.exposedPorts"), chips(Object.keys(c.ExposedPorts))]);
     } else if (v.configError) {
-      pairs.push(["Конфигурация", v.configError]);
+      pairs.push([t("kv.config"), v.configError]);
     }
     d.appendChild(kv(pairs));
 
     if (v.kind === "index") {
-      d.appendChild(el("div", "section-title", "Платформы"));
-      const t = table(["Платформа", "Digest", "Тип", "Размер"]);
+      d.appendChild(el("div", "section-title", t("section.platforms")));
+      const gt = table([t("th.platform"), t("th.digest"), t("th.type"), t("th.size")]);
       for (const p of v.platforms || []) {
         const tr = el("tr", "clickable" + (p.attestation ? " dim" : ""));
         tr.tabIndex = 0;
         tr.dataset.kind = "platform";
         tr.dataset.digest = p.digest;
         tr.dataset.platform = p.attestation ? "" : p.platform;
-        tr.appendChild(el("td", "", p.attestation ? "аттестация" : p.platform || "—"));
+        tr.appendChild(el("td", "", p.attestation ? t("platform.attestation") : p.platform || "—"));
         tr.appendChild(el("td", "mono", shortDigest(p.digest)));
         tr.appendChild(el("td", "mono", shortMT(p.mediaType)));
         tr.appendChild(el("td", "num", fmtSize(p.size)));
         tr.addEventListener("dblclick", () => openRef(v.repository, p.digest, v.reference));
         tr.addEventListener("keydown", (e) => { if (e.key === "Enter") openRef(v.repository, p.digest, v.reference); });
-        t.tBodies[0].appendChild(tr);
+        gt.tBodies[0].appendChild(tr);
       }
-      d.appendChild(t);
-      d.appendChild(el("div", "muted small", "Двойной щелчок — открыть манифест платформы, правая кнопка — операции."));
+      d.appendChild(gt);
+      d.appendChild(el("div", "muted small", t("hint.platforms")));
     }
 
     if (v.kind === "image") {
       if (cfg?.config?.Env?.length) {
-        d.appendChild(el("div", "section-title", "Переменные окружения"));
+        d.appendChild(el("div", "section-title", t("section.env")));
         const pre = el("pre", "json", cfg.config.Env.join("\n"));
         d.appendChild(pre);
       }
       const labels = cfg?.config?.Labels;
       if (labels && Object.keys(labels).length) {
-        d.appendChild(el("div", "section-title", "Метки"));
-        const t = table(["Ключ", "Значение"]);
+        d.appendChild(el("div", "section-title", t("section.labels")));
+        const lt = table([t("th.key"), t("th.value")]);
         for (const k of Object.keys(labels).sort()) {
           const tr = el("tr");
           tr.appendChild(el("td", "mono", k));
           tr.appendChild(el("td", "mono", labels[k]));
-          t.tBodies[0].appendChild(tr);
+          lt.tBodies[0].appendChild(tr);
         }
-        d.appendChild(t);
+        d.appendChild(lt);
       }
-      d.appendChild(el("div", "section-title", "Слои"));
-      const t = table(["#", "Digest", "Тип", "Размер"]);
+      d.appendChild(el("div", "section-title", t("section.layers")));
+      const lt2 = table(["#", t("th.digest"), t("th.type"), t("th.size")]);
       const rows = [];
       if (v.configDescriptor) rows.push({ i: "cfg", d: v.configDescriptor, kind: "config" });
       v.layers.forEach((l, i) => rows.push({ i: i + 1, d: l, kind: "layer" }));
@@ -557,15 +602,15 @@
         tr.appendChild(el("td", "mono", shortMT(r.d.mediaType)));
         tr.appendChild(el("td", "num", fmtSize(r.d.size)));
         tr.title = r.d.digest;
-        t.tBodies[0].appendChild(tr);
+        lt2.tBodies[0].appendChild(tr);
       }
-      d.appendChild(t);
+      d.appendChild(lt2);
 
       const hist = (cfg?.history || []);
       if (hist.length) {
         const det = el("details");
-        det.appendChild(el("summary", "section-title", `История сборки (${hist.length})`));
-        const ht = table(["Создан", "Команда"]);
+        det.appendChild(el("summary", "section-title", t("section.history", { n: hist.length })));
+        const ht = table([t("kv.created"), t("th.command")]);
         for (const hst of hist) {
           const tr = el("tr", hst.empty_layer ? "dim" : "");
           tr.appendChild(el("td", "", fmtDate(hst.created)));
@@ -579,12 +624,12 @@
   }
 
   function table(headers) {
-    const t = el("table", "grid");
+    const tb = el("table", "grid");
     const tr = el("tr");
-    headers.forEach((h, i) => tr.appendChild(el("th", i === headers.length - 1 && h === "Размер" ? "num" : "", h)));
-    t.createTHead().appendChild(tr);
-    t.appendChild(el("tbody"));
-    return t;
+    headers.forEach((h, i) => tr.appendChild(el("th", i === headers.length - 1 && h === t("th.size") ? "num" : "", h)));
+    tb.createTHead().appendChild(tr);
+    tb.appendChild(el("tbody"));
+    return tb;
   }
 
   // Подсветка JSON через DOM-узлы (без innerHTML).
@@ -660,53 +705,53 @@
     if (k === "repo") {
       const repo = target.dataset.repo;
       return [repo, [
-        { label: state.expanded.has(repo) ? "Свернуть" : "Показать теги", hint: "Enter", action: () => toggleRepo(repo) },
-        { label: "Обновить теги", action: () => { state.expanded.add(repo); loadTags(repo, true); renderTree(); } },
+        { label: state.expanded.has(repo) ? t("menu.collapse") : t("menu.showTags"), hint: "Enter", action: () => toggleRepo(repo) },
+        { label: t("menu.refreshTags"), action: () => { state.expanded.add(repo); loadTags(repo, true); renderTree(); } },
         "-",
-        { label: "Загрузить образ сюда…", disabled: ro, action: () => openUpload(repo) },
-        { label: "Импорт из внешнего реестра…", disabled: ro || !pullEnabled, action: () => openPull(repo) },
-        { label: "Копировать имя", action: () => copy(repo) },
-        { label: "Копировать pull-адрес", action: () => copy(`${currentReg()?.pullHost}/${repo}`) },
+        { label: t("menu.uploadHere"), disabled: ro, action: () => openUpload(repo) },
+        { label: t("menu.importHere"), disabled: ro || !pullEnabled, action: () => openPull(repo) },
+        { label: t("menu.copyName"), action: () => copy(repo) },
+        { label: t("menu.copyPullAddr"), action: () => copy(`${currentReg()?.pullHost}/${repo}`) },
       ]];
     }
     if (k === "tag") {
       const { repo, ref } = target.dataset;
       return [`${repo}:${ref}`, [
-        { label: "Открыть", hint: "Enter", action: () => openRef(repo, ref) },
+        { label: t("menu.open"), hint: "Enter", action: () => openRef(repo, ref) },
         "-",
-        { label: "Скачать образ (.tar)", action: () => download("download/image", { repo, ref }) },
-        { label: "Скачать манифест", action: () => download("download/manifest", { repo, ref }) },
+        { label: t("menu.downloadImageTar"), action: () => download("download/image", { repo, ref }) },
+        { label: t("btn.downloadManifest"), action: () => download("download/manifest", { repo, ref }) },
         "-",
-        { label: "Копировать pull-команду", action: () => copy("docker pull " + pullRef(repo, ref), "pull-команда") },
-        { label: "Копировать digest", action: async () => {
-          try { const m = await api(regPath("manifest"), { repo, ref }); copy(m.digest, "digest"); } catch (e) { toast(e.message, "err"); }
+        { label: t("menu.copyPullCmd"), action: () => copy("docker pull " + pullRef(repo, ref), t("copy.what.pull")) },
+        { label: t("btn.copyDigest"), action: async () => {
+          try { const m = await api(regPath("manifest"), { repo, ref }); copy(m.digest, t("copy.what.digest")); } catch (e) { toast(e.message, "err"); }
         } },
         "-",
-        { label: "Загрузить образ с этим тегом…", disabled: ro, action: () => openUpload(repo, ref) },
-        { label: "Копировать в другой реестр…", action: () => openCopy(repo, ref) },
+        { label: t("menu.uploadWithTag"), disabled: ro, action: () => openUpload(repo, ref) },
+        { label: t("menu.copyToRegistry"), action: () => openCopy(repo, ref) },
         "-",
-        { label: "Удалить тег…", disabled: ro, action: () => confirmDeleteTag(repo, ref) },
+        { label: t("menu.deleteTag"), disabled: ro, action: () => confirmDeleteTag(repo, ref) },
       ]];
     }
     if (!v) return null;
     if (k === "platform") {
       const { digest, platform } = target.dataset;
       return [platform || shortDigest(digest), [
-        { label: "Открыть манифест", hint: "Enter", action: () => openRef(v.repository, digest, v.reference) },
-        { label: "Скачать образ (.tar)", disabled: !platform, action: () => download("download/image", { repo: v.repository, ref: v.reference, platform }) },
-        { label: "Скачать манифест", action: () => download("download/manifest", { repo: v.repository, ref: digest }) },
+        { label: t("menu.openManifest"), hint: "Enter", action: () => openRef(v.repository, digest, v.reference) },
+        { label: t("menu.downloadImageTar"), disabled: !platform, action: () => download("download/image", { repo: v.repository, ref: v.reference, platform }) },
+        { label: t("btn.downloadManifest"), action: () => download("download/manifest", { repo: v.repository, ref: digest }) },
         "-",
-        { label: "Копировать digest", action: () => copy(digest, "digest") },
-        { label: "Копировать pull-команду", action: () => copy("docker pull " + pullRef(v.repository, digest), "pull-команда") },
+        { label: t("btn.copyDigest"), action: () => copy(digest, t("copy.what.digest")) },
+        { label: t("menu.copyPullCmd"), action: () => copy("docker pull " + pullRef(v.repository, digest), t("copy.what.pull")) },
         "-",
-        { label: "Удалить манифест…", disabled: ro, action: () => confirmDeleteManifest(v.repository, digest) },
+        { label: t("menu.deleteManifest"), disabled: ro, action: () => confirmDeleteManifest(v.repository, digest) },
       ]];
     }
     if (k === "layer" || k === "config") {
       const { digest, mediaType } = target.dataset;
       return [shortDigest(digest), [
-        { label: k === "layer" ? "Скачать слой" : "Скачать конфигурацию", action: () => download("download/blob", { repo: v.repository, digest, kind: k, mediaType }) },
-        { label: "Копировать digest", action: () => copy(digest, "digest") },
+        { label: k === "layer" ? t("menu.downloadLayer") : t("menu.downloadConfig"), action: () => download("download/blob", { repo: v.repository, digest, kind: k, mediaType }) },
+        { label: t("btn.copyDigest"), action: () => copy(digest, t("copy.what.digest")) },
       ]];
     }
     return null;
@@ -838,7 +883,7 @@
     const msg = $("#up-message");
     if (!file || !repo || !tag) return;
     const max = state.info?.maxUploadSize || 0;
-    if (max && file.size > max) { msg.textContent = `Файл больше лимита (${fmtSize(max)})`; return; }
+    if (max && file.size > max) { msg.textContent = t("upload.fileTooLarge", { size: fmtSize(max) }); return; }
     const url = new URL(regPath("upload"), location.origin);
     url.searchParams.set("repo", repo);
     url.searchParams.set("tag", tag);
@@ -850,7 +895,7 @@
     prog.classList.remove("hidden");
     prog.value = 0;
     $("#up-submit").disabled = true;
-    msg.textContent = "Передача файла…";
+    msg.textContent = t("upload.sending");
     xhr = new XMLHttpRequest();
     xhr.open("POST", url.toString());
     xhr.setRequestHeader("X-Regpanel-Request", "1");
@@ -858,7 +903,7 @@
     xhr.upload.onprogress = (ev) => {
       if (ev.lengthComputable) {
         prog.value = (ev.loaded / ev.total) * 100;
-        if (ev.loaded === ev.total) { prog.removeAttribute("value"); msg.textContent = "Загрузка слоёв в реестр…"; }
+        if (ev.loaded === ev.total) { prog.removeAttribute("value"); msg.textContent = t("upload.pushingLayers"); }
       }
     };
     xhr.onload = () => {
@@ -870,16 +915,19 @@
       if (prog.hasAttribute("value") === false) prog.value = 100;
       if (body && !body.error && String(body.digest || "").length) {
         dlg.close();
-        toast(`Загружено ${body.reference} (${shortDigest(body.digest)}): новых блобов ${body.blobsPushed}, уже было ${body.blobsSkipped}`, "ok");
+        toast(t("toast.uploaded", {
+          ref: body.reference, digest: shortDigest(body.digest),
+          pushed: body.blobsPushed, skipped: body.blobsSkipped,
+        }), "ok");
         state.tags.delete(repo);
         state.expanded.add(repo);
         loadCatalog().then(() => loadTags(repo, true)).then(() => openRef(repo, tag));
       } else {
-        msg.textContent = "Ошибка: " + ((body && body.error) || st);
+        msg.textContent = t("error.prefix", { msg: (body && body.error) || st });
       }
     };
-    xhr.onerror = () => { xhr = null; $("#up-submit").disabled = false; msg.textContent = "Сетевая ошибка"; };
-    xhr.onabort = () => { xhr = null; toast("Загрузка отменена"); };
+    xhr.onerror = () => { xhr = null; $("#up-submit").disabled = false; msg.textContent = t("upload.networkError"); };
+    xhr.onabort = () => { xhr = null; toast(t("toast.uploadCancelled")); };
     xhr.send(file);
   });
 
@@ -894,7 +942,7 @@
     for (const r of regs) {
       const opt = el("option");
       opt.value = r.name;
-      opt.textContent = r.name + (r.readOnly ? " (только чтение)" : "");
+      opt.textContent = r.name + (r.readOnly ? t("copy.readOnlySuffix") : "");
       sel.appendChild(opt);
     }
     const other = regs.find((r) => r.name !== state.registry && !r.readOnly);
@@ -922,11 +970,11 @@
     const dstTag = $("#copy-tag").value.trim();
     const platform = $("#copy-platform").value.trim();
     const msg = $("#copy-message");
-    if (!target || !repo || !dstTag) { msg.textContent = "Укажите реестр, репозиторий и тег"; return; }
+    if (!target || !repo || !dstTag) { msg.textContent = t("copy.fillFields"); return; }
     const srcRepo = copyDlg.dataset.repo;
     const srcRef = copyDlg.dataset.ref;
     $("#copy-submit").disabled = true;
-    $("#copy-cancel").textContent = "Отменить";
+    $("#copy-cancel").textContent = t("btn.cancelAction");
     copyActive = runCopyPull({
       path: "copy",
       params: { repo: srcRepo, ref: srcRef, target, dstRepo: repo, dstTag, platform },
@@ -935,7 +983,10 @@
       onDone: (body) => {
         copyActive = null;
         copyDlg.close();
-        toast(`Скопировано ${body.target} (${shortDigest(body.digest)}): новых блобов ${body.blobsPushed}, уже было ${body.blobsSkipped}`, "ok");
+        toast(t("toast.copied", {
+          target: body.target, digest: shortDigest(body.digest),
+          pushed: body.blobsPushed, skipped: body.blobsSkipped,
+        }), "ok");
         if (target === state.registry) {
           state.tags.delete(repo);
           loadCatalog().then(() => loadTags(repo, true));
@@ -946,7 +997,7 @@
   copyDlg.addEventListener("close", () => {
     copyAbort();
     $("#copy-submit").disabled = false;
-    $("#copy-cancel").textContent = "Отмена";
+    $("#copy-cancel").textContent = t("btn.cancel");
   });
 
   // ------------------------------------------------------- импорт извне (pull)
@@ -956,8 +1007,8 @@
 
   // openPull открывает диалог импорта; repo предзаполняет целевой репозиторий.
   function openPull(repo) {
-    if (!pullEnabled) { toast("Импорт из внешних реестров отключён в конфигурации", "err"); return; }
-    if (currentReg()?.readOnly) { toast("Реестр только для чтения", "err"); return; }
+    if (!pullEnabled) { toast(t("pull.disabledToast"), "err"); return; }
+    if (currentReg()?.readOnly) { toast(t("toast.readOnly"), "err"); return; }
     $("#pull-source").value = "";
     $("#pull-repo").value = repo ? repo : "";
     $("#pull-tag").value = "";
@@ -987,12 +1038,12 @@
     const platform = $("#pull-platform").value.trim();
     const insecure = $("#pull-insecure").checked;
     const msg = $("#pull-message");
-    if (!source || !repo) { msg.textContent = "Укажите источник и целевой репозиторий"; return; }
+    if (!source || !repo) { msg.textContent = t("pull.fillFields"); return; }
     const payload = { source, repo, tag, platform, insecure };
     if (token) payload.token = token;
     else if (username || password) { payload.username = username; payload.password = password; }
     $("#pull-submit").disabled = true;
-    $("#pull-cancel").textContent = "Отменить";
+    $("#pull-cancel").textContent = t("btn.cancelAction");
     pullActive = runCopyPull({
       path: "pull",
       payload,
@@ -1001,7 +1052,10 @@
       onDone: (body) => {
         pullActive = null;
         pullDlg.close();
-        toast(`Импортировано ${body.target} (${shortDigest(body.digest)}): новых блобов ${body.blobsPushed}, уже было ${body.blobsSkipped}`, "ok");
+        toast(t("toast.imported", {
+          target: body.target, digest: shortDigest(body.digest),
+          pushed: body.blobsPushed, skipped: body.blobsSkipped,
+        }), "ok");
         state.tags.delete(repo);
         state.expanded.add(repo);
         loadCatalog().then(() => loadTags(repo, true));
@@ -1011,7 +1065,7 @@
   pullDlg.addEventListener("close", () => {
     pullAbort();
     $("#pull-submit").disabled = false;
-    $("#pull-cancel").textContent = "Отмена";
+    $("#pull-cancel").textContent = t("btn.cancel");
   });
 
   // ---------------------------------------------------------------- удаление
@@ -1031,11 +1085,10 @@
   function confirmDeleteTag(repo, tag) {
     confirmDelete(
       `${repo}:${tag}`,
-      "Будет удалён манифест тега и все теги, указывающие на тот же digest. " +
-      "Место на диске освободит сборка мусора реестра (registry garbage-collect, zot gc), а не панель.",
+      t("delete.tagWarning"),
       async () => {
         await apiMutate("DELETE", "tag", { repo, tag });
-        toast(`Тег удалён: ${repo}:${tag}`, "ok");
+        toast(t("toast.tagDeleted", { name: `${repo}:${tag}` }), "ok");
         afterDelete(repo, tag);
       },
     );
@@ -1044,11 +1097,10 @@
   function confirmDeleteManifest(repo, digest) {
     confirmDelete(
       `${repo}@${digest}`,
-      "Будет удалён манифест и все теги, указывающие на него. " +
-      "Место на диске освободит сборка мусора реестра, а не панель.",
+      t("delete.manifestWarning"),
       async () => {
         await apiMutate("DELETE", "manifest", { repo, ref: digest });
-        toast(`Манифест удалён: ${repo}@${shortDigest(digest)}`, "ok");
+        toast(t("toast.manifestDeleted", { name: `${repo}@${shortDigest(digest)}` }), "ok");
         afterDelete(repo, digest);
       },
     );
@@ -1081,7 +1133,7 @@
       delDlg.close();
     } catch (err) {
       $("#del-submit").disabled = false;
-      toast("Удаление не выполнено: " + err.message, "err");
+      toast(t("toast.deleteFailed", { msg: err.message }), "err");
     }
   });
 
@@ -1089,34 +1141,43 @@
 
   async function init() {
     applyTheme(store.get("theme", "auto"));
+    applyLang();
+    applyStaticI18n();
     try {
       state.info = await api("/api/info");
     } catch (e) {
-      toast("Не удалось получить настройки: " + e.message, "err");
+      toast(t("init.infoError", { msg: e.message }), "err");
       return;
     }
     const info = state.info;
+    // Язык: выбор в браузере сильнее конфига; при отсутствии выбора — ui.language
+    // (до первого содержательного рендера — перерисовать статику).
+    if (store.get("lang", null) === null && LANGS.includes(info.language) && info.language !== lang) {
+      lang = info.language;
+      applyLang();
+      applyStaticI18n();
+    }
     pullEnabled = info.externalImport !== false;
     if (!pullEnabled) {
       $("#btn-pull").disabled = true;
-      $("#btn-pull").title = "Импорт из внешних реестров отключён (server.externalRegistries.enabled)";
+      $("#btn-pull").title = t("pull.titleDisabled");
     }
     document.title = info.title;
     $("#title").textContent = info.title;
     $("#version").textContent = info.version ? (/^\d/.test(info.version.replace(/^v/, "")) ? "v" + info.version.replace(/^v/, "") : info.version) : "";
-    $("#user").textContent = info.user ? "пользователь: " + info.user : "";
+    $("#user").textContent = info.user ? t("user.prefix", { name: info.user }) : "";
     if (store.get("theme", null) === null) applyTheme(info.theme);
     const sel = $("#registry");
     sel.textContent = "";
     for (const r of info.registries) {
-      const o = el("option", "", r.name + (r.readOnly ? " (ro)" : ""));
+      const o = el("option", "", r.name + (r.readOnly ? t("reg.readOnlySuffix") : ""));
       o.value = r.name;
       o.title = r.url;
       sel.appendChild(o);
     }
     if (!info.registries.length) {
       renderEmptyDetails();
-      $("#details").firstChild.textContent = "В конфигурации не задан ни один реестр (раздел registries).";
+      $("#details").firstChild.textContent = t("init.noRegistries");
       return;
     }
     const saved = store.get("registry", "");

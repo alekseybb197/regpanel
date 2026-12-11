@@ -50,6 +50,12 @@ jobs:
       - name: staticcheck
         run: go run honnef.co/go/tools/cmd/staticcheck@2025.1.1 ./...
       - name: govulncheck
+        # govulncheck@latest требует Go новее, чем go.mod (например, x/vuln v1.8+
+        # хочет 1.26 при проекте на 1.24); setup-go ставит GOTOOLCHAIN=local.
+        # Для одного шага разрешаем авто-загрузку тулчейна — сам проект
+        # по-прежнему собирается и тестируется на версии из go.mod.
+        env:
+          GOTOOLCHAIN: auto
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - name: JS syntax
         run: node --check internal/server/web/app.js
