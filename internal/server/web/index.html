@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ru" data-theme="auto">
+<html lang="en" data-theme="auto">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,127 +7,128 @@
   <title>regpanel</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/i18n.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
   <header class="topbar">
     <div class="brand"><span class="logo" aria-hidden="true"><svg viewBox="0 0 32 32" width="18" height="18"><rect class="logo-bg" x="3" y="3" width="26" height="26" rx="6"/><path class="logo-fg" d="M9 11h14M9 16h14M9 21h9"/></svg></span><span id="title">regpanel</span></div>
     <label class="reg-select">
-      <span class="status-dot" id="reg-status" title="Состояние реестра"></span>
-      <select id="registry" aria-label="Реестр"></select>
+      <span class="status-dot" id="reg-status" data-i18n-title="reg.status"></span>
+      <select id="registry" data-i18n-aria="reg.select"></select>
     </label>
-    <input id="filter" type="search" placeholder="Фильтр: репозиторий или тег  ( / )" aria-label="Фильтр" autocomplete="off" spellcheck="false">
+    <input id="filter" type="search" data-i18n-placeholder="filter.placeholder" data-i18n-aria="filter.aria" autocomplete="off" spellcheck="false">
     <div class="actions">
-      <button id="btn-refresh" class="icon-btn" title="Обновить каталог (R)" aria-label="Обновить"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
-      <button id="btn-upload" class="icon-btn" title="Загрузить образ (U)" aria-label="Загрузить образ"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="m6 10 6-6 6 6"/><path d="M4 20h16"/></svg></button>
-      <button id="btn-pull" class="icon-btn" title="Импорт из внешнего реестра (I)" aria-label="Импорт из внешнего реестра"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 18a4 4 0 0 0 0-8 6 6 0 0 0-11.3-1.8A4.5 4.5 0 0 0 6 17h1"/><path d="M12 12v9"/><path d="m8 17 4 4 4-4"/></svg></button>
-      <button id="btn-theme" class="icon-btn" title="Тема" aria-label="Переключить тему"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g class="ti ti-auto"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></g><g class="ti ti-light"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></g><g class="ti ti-dark"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></g></svg></button>
+      <button id="btn-refresh" class="icon-btn" data-i18n-title="btn.refresh.title" data-i18n-aria="btn.refresh.aria"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
+      <button id="btn-upload" class="icon-btn" data-i18n-title="upload.title" data-i18n-aria="btn.upload.aria"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="m6 10 6-6 6 6"/><path d="M4 20h16"/></svg></button>
+      <button id="btn-pull" class="icon-btn" data-i18n-title="pull.title" data-i18n-aria="btn.pull.aria"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 18a4 4 0 0 0 0-8 6 6 0 0 0-11.3-1.8A4.5 4.5 0 0 0 6 17h1"/><path d="M12 12v9"/><path d="m8 17 4 4 4-4"/></svg></button>
+      <button id="btn-lang" class="icon-btn lang-btn"></button>
+      <button id="btn-theme" class="icon-btn" data-i18n-aria="btn.theme.aria"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g class="ti ti-auto"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></g><g class="ti ti-light"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></g><g class="ti ti-dark"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></g></svg></button>
     </div>
   </header>
 
   <main class="layout">
-    <aside class="pane list-pane" aria-label="Репозитории">
-      <div class="pane-head"><span>Репозитории</span><span id="repo-count" class="muted"></span></div>
+    <aside class="pane list-pane" data-i18n-aria="list.pane">
+      <div class="pane-head"><span data-i18n="list.head">Repositories</span><span id="repo-count" class="muted"></span></div>
       <ul id="tree" class="tree" role="tree" tabindex="-1"></ul>
       <div id="list-empty" class="empty hidden"></div>
     </aside>
-    <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" tabindex="0" title="Перетащите для изменения ширины"></div>
-    <section class="pane details-pane" aria-label="Сведения">
+    <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" tabindex="0" data-i18n-title="splitter.title"></div>
+    <section class="pane details-pane" data-i18n-aria="details.pane">
       <div id="details" class="details">
-        <div class="empty">Выберите тег слева. Правая кнопка мыши — операции.</div>
+        <div class="empty" data-i18n="details.empty">Select a tag on the left. Right-click for actions.</div>
       </div>
     </section>
   </main>
 
-  <footer class="statusbar"><span id="version" class="muted" title="Версия regpanel"></span><span id="status-text"></span><span id="user" class="muted"></span></footer>
+  <footer class="statusbar"><span id="version" class="muted" data-i18n-title="version.title"></span><span id="status-text"></span><span id="user" class="muted"></span></footer>
 
   <div id="ctxmenu" class="ctxmenu hidden" role="menu"></div>
   <div id="toasts" class="toasts" aria-live="polite"></div>
 
+  <!-- Тексты меток — в span: applyStaticI18n пишет textContent, не затрагивая поля. -->
   <dialog id="upload-dialog" class="dialog">
     <form id="upload-form" method="dialog">
-      <h2>Загрузка образа</h2>
-      <p class="muted small">Архив <code>docker save</code> или OCI layout (<code>.tar</code> / <code>.tar.gz</code>).</p>
-      <label>Реестр <input id="up-registry" type="text" readonly></label>
-      <label>Файл <input id="up-file" type="file" accept=".tar,.tgz,.gz,application/x-tar,application/gzip" required></label>
+      <h2 data-i18n="upload.dialog.title">Upload image</h2>
+      <p class="muted small" data-i18n="upload.dialog.hint">docker save archive or OCI layout (.tar / .tar.gz).</p>
+      <label><span data-i18n="upload.field.registry">Registry</span> <input id="up-registry" type="text" readonly></label>
+      <label><span data-i18n="upload.field.file">File</span> <input id="up-file" type="file" accept=".tar,.tgz,.gz,application/x-tar,application/gzip" required></label>
       <div class="row">
-        <label class="grow">Репозиторий <input id="up-repo" type="text" required placeholder="team/app" spellcheck="false" autocomplete="off"></label>
-        <label>Тег <input id="up-tag" type="text" required placeholder="latest" spellcheck="false" autocomplete="off"></label>
+        <label class="grow"><span data-i18n="upload.field.repo">Repository</span> <input id="up-repo" type="text" required placeholder="team/app" spellcheck="false" autocomplete="off"></label>
+        <label><span data-i18n="upload.field.tag">Tag</span> <input id="up-tag" type="text" required placeholder="latest" spellcheck="false" autocomplete="off"></label>
       </div>
       <details class="small">
-        <summary>Дополнительно</summary>
+        <summary data-i18n="upload.more">Advanced</summary>
         <div class="row">
-          <label class="grow">Образ в архиве <input id="up-source" type="text" placeholder="если в архиве несколько образов" spellcheck="false"></label>
-          <label>Платформа <input id="up-platform" type="text" placeholder="linux/amd64" spellcheck="false"></label>
+          <label class="grow"><span data-i18n="upload.field.source">Image in archive</span> <input id="up-source" type="text" data-i18n-placeholder="upload.sourcePlaceholder" spellcheck="false"></label>
+          <label><span data-i18n="upload.field.platform">Platform</span> <input id="up-platform" type="text" placeholder="linux/amd64" spellcheck="false"></label>
         </div>
       </details>
       <progress id="up-progress" max="100" value="0" class="hidden"></progress>
       <div id="up-message" class="small"></div>
       <div class="dialog-actions">
-        <button type="button" id="up-cancel" class="btn">Отмена</button>
-        <button type="submit" id="up-submit" class="btn primary">Загрузить</button>
+        <button type="button" id="up-cancel" class="btn" data-i18n="btn.cancel">Cancel</button>
+        <button type="submit" id="up-submit" class="btn primary" data-i18n="upload.submit">Upload</button>
       </div>
     </form>
   </dialog>
 
   <dialog id="copy-dialog" class="dialog">
     <form id="copy-form" method="dialog">
-      <h2>Копирование в другой реестр</h2>
-      <p class="muted small">Серверное копирование с сохранением digest; многоплатформенный индекс переносится целиком, платформа — опционально.</p>
-      <label>Источник <input id="copy-source" type="text" readonly></label>
-      <label>Реестр-приёмник <select id="copy-target" required></select></label>
+      <h2 data-i18n="copy.dialog.title">Copy to another registry</h2>
+      <p class="muted small" data-i18n="copy.dialog.hint">Server-side copy preserving the digest; a multi-platform index is transferred as a whole, a platform is optional.</p>
+      <label><span data-i18n="copy.field.source">Source</span> <input id="copy-source" type="text" readonly></label>
+      <label><span data-i18n="copy.field.target">Target registry</span> <select id="copy-target" required></select></label>
       <div class="row">
-        <label class="grow">Репозиторий <input id="copy-repo" type="text" required spellcheck="false" autocomplete="off"></label>
-        <label>Тег <input id="copy-tag" type="text" required placeholder="latest" spellcheck="false" autocomplete="off"></label>
+        <label class="grow"><span data-i18n="copy.field.repo">Repository</span> <input id="copy-repo" type="text" required spellcheck="false" autocomplete="off"></label>
+        <label><span data-i18n="copy.field.tag">Tag</span> <input id="copy-tag" type="text" required placeholder="latest" spellcheck="false" autocomplete="off"></label>
       </div>
-      <label>Только платформа <input id="copy-platform" type="text" placeholder="linux/amd64 (пусто — весь индекс)" spellcheck="false" autocomplete="off"></label>
+      <label><span data-i18n="copy.field.platform">Only platform</span> <input id="copy-platform" type="text" data-i18n-placeholder="field.platformPlaceholder" spellcheck="false" autocomplete="off"></label>
       <progress id="copy-progress" class="hidden"></progress>
       <div id="copy-message" class="small"></div>
       <div class="dialog-actions">
-        <button type="button" id="copy-cancel" class="btn">Отмена</button>
-        <button type="submit" id="copy-submit" class="btn primary">Копировать</button>
+        <button type="button" id="copy-cancel" class="btn" data-i18n="btn.cancel">Cancel</button>
+        <button type="submit" id="copy-submit" class="btn primary" data-i18n="copy.submit">Copy</button>
       </div>
     </form>
   </dialog>
 
   <dialog id="pull-dialog" class="dialog">
     <form id="pull-form" method="dialog">
-      <h2>Импорт из внешнего реестра</h2>
-      <p class="muted small">Загрузка образа из реестра вне конфигурации: Docker Hub, ghcr.io, quay.io или приватный.
-        Краткие имена понимаются как Docker Hub (<code>nginx</code> → <code>docker.io/library/nginx</code>).
-        Учётные данные вводятся разово и не сохраняются.</p>
-      <label>Источник <input id="pull-source" type="text" required placeholder="nginx:1.25 / ghcr.io/owner/app:1 / https://host/repo:tag" spellcheck="false" autocomplete="off"></label>
+      <h2 data-i18n="pull.dialog.title">Import from external registry</h2>
+      <p class="muted small" data-i18n="pull.dialog.hint">Load an image from a registry outside the configuration: Docker Hub, ghcr.io, quay.io or a private one. Short names are treated as Docker Hub (nginx becomes docker.io/library/nginx). Credentials are entered once and not stored.</p>
+      <label><span data-i18n="pull.field.source">Source</span> <input id="pull-source" type="text" required data-i18n-placeholder="pull.sourcePlaceholder" spellcheck="false" autocomplete="off"></label>
       <div class="row">
-        <label class="grow">Репозиторий <input id="pull-repo" type="text" required placeholder="team/app" spellcheck="false" autocomplete="off"></label>
-        <label>Тег <input id="pull-tag" type="text" placeholder="latest (по умолчанию — тег источника)" spellcheck="false" autocomplete="off"></label>
+        <label class="grow"><span data-i18n="pull.field.repo">Repository</span> <input id="pull-repo" type="text" required placeholder="team/app" spellcheck="false" autocomplete="off"></label>
+        <label><span data-i18n="pull.field.tag">Tag</span> <input id="pull-tag" type="text" data-i18n-placeholder="pull.tagPlaceholder" spellcheck="false" autocomplete="off"></label>
       </div>
       <details class="small">
-        <summary>Учётные данные и дополнительно</summary>
+        <summary data-i18n="pull.credentials">Credentials and advanced</summary>
         <div class="row">
-          <label class="grow">Пользователь <input id="pull-username" type="text" autocomplete="off" spellcheck="false"></label>
-          <label>Пароль <input id="pull-password" type="password" autocomplete="new-password"></label>
+          <label class="grow"><span data-i18n="pull.field.username">Username</span> <input id="pull-username" type="text" autocomplete="off" spellcheck="false"></label>
+          <label><span data-i18n="pull.field.password">Password</span> <input id="pull-password" type="password" autocomplete="new-password"></label>
         </div>
-        <label>Токен (вместо пользователя/пароля) <input id="pull-token" type="password" autocomplete="off"></label>
-        <label>Только платформа <input id="pull-platform" type="text" placeholder="linux/amd64 (пусто — весь индекс)" spellcheck="false" autocomplete="off"></label>
-        <label class="check"><input id="pull-insecure" type="checkbox"> не проверять TLS-сертификат источника</label>
+        <label><span data-i18n="pull.field.token">Token (instead of username/password)</span> <input id="pull-token" type="password" autocomplete="off"></label>
+        <label><span data-i18n="pull.field.platform">Only platform</span> <input id="pull-platform" type="text" data-i18n-placeholder="field.platformPlaceholder" spellcheck="false" autocomplete="off"></label>
+        <label class="check"><input id="pull-insecure" type="checkbox"> <span data-i18n="pull.field.insecure">do not verify the source TLS certificate</span></label>
       </details>
       <progress id="pull-progress" class="hidden"></progress>
       <div id="pull-message" class="small"></div>
       <div class="dialog-actions">
-        <button type="button" id="pull-cancel" class="btn">Отмена</button>
-        <button type="submit" id="pull-submit" class="btn primary">Импортировать</button>
+        <button type="button" id="pull-cancel" class="btn" data-i18n="btn.cancel">Cancel</button>
+        <button type="submit" id="pull-submit" class="btn primary" data-i18n="pull.submit">Import</button>
       </div>
     </form>
   </dialog>
 
   <dialog id="delete-dialog" class="dialog">
     <form id="delete-form" method="dialog">
-      <h2>Удалить</h2>
+      <h2 data-i18n="delete.dialog.title">Delete</h2>
       <p class="muted small" id="del-warning"></p>
       <p class="small"><b id="del-target"></b></p>
       <div class="dialog-actions">
-        <button type="button" id="del-cancel" class="btn">Отмена</button>
-        <button type="submit" id="del-submit" class="btn danger">Удалить</button>
+        <button type="button" id="del-cancel" class="btn" data-i18n="btn.cancel">Cancel</button>
+        <button type="submit" id="del-submit" class="btn danger" data-i18n="delete.submit">Delete</button>
       </div>
     </form>
   </dialog>

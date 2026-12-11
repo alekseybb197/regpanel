@@ -212,3 +212,6 @@ pre.json {
 .hidden-copy { position: fixed; left: -9999px; top: 0; opacity: 0; }
 .icon-btn { display: inline-flex; align-items: center; justify-content: center; }
 .icon-btn svg .hidden { display: none; }
+/* Переключатель языка показывает текст (EN / RU / 中) — мельче, чем иконки. */
+.lang-btn { font-size: 12px; font-weight: 600; letter-spacing: .03em; color: var(--fg-muted); }
+.lang-btn:hover { color: var(--fg); }
