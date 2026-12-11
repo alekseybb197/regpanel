@@ -77,7 +77,7 @@ func TestStaticAndHeaders(t *testing.T) {
 	if !strings.Contains(resp.Header.Get("Content-Security-Policy"), "script-src 'self'") || resp.Header.Get("X-Frame-Options") != "DENY" {
 		t.Fatalf("security headers missing: %v", resp.Header)
 	}
-	for _, p := range []string{"/static/app.js", "/static/style.css", "/static/favicon.svg"} {
+	for _, p := range []string{"/static/app.js", "/static/i18n.js", "/static/style.css", "/static/favicon.svg"} {
 		if r, _ := f.get(t, p); r.StatusCode != 200 {
 			t.Fatalf("%s: %d", p, r.StatusCode)
 		}
@@ -96,9 +96,13 @@ func TestAPIBrowse(t *testing.T) {
 	var info struct {
 		Registries []registryInfo `json:"registries"`
 		Version    string         `json:"version"`
+		Language   string         `json:"language"`
 	}
 	if err := json.Unmarshal(b, &info); err != nil || len(info.Registries) != 1 || info.Registries[0].PullHost != f.fr.Host() {
 		t.Fatalf("info: %s", b)
+	}
+	if info.Language != "en" {
+		t.Fatalf("default language = %q, want en", info.Language)
 	}
 	_, b = f.get(t, "/api/registries/main/repositories")
 	if !bytes.Contains(b, []byte(`"team/app"`)) || !bytes.Contains(b, []byte(`"multi"`)) {

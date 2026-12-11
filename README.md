@@ -1,64 +1,73 @@
 # regpanel
 
-Веб-панель и CLI для Docker Registry (Distribution API v2 / OCI Distribution Spec).
-Один статический бинарь без внешних зависимостей: работает и как терминальная
-утилита, и как сервис — самостоятельно или сайдкаром рядом с реестром.
+**English** · [Русский](README.ru.md) · [中文](README.zh.md)
 
-- **Просмотр**: каталог репозиториев, теги, манифесты (образы, multi-platform индексы,
-  OCI-артефакты), конфигурация образа, слои, история сборки.
-- **Выгрузка**: образ целиком (`.tar`, совместим с `docker load` и OCI Image Layout),
-  манифест, отдельный слой или конфигурация. Для multi-arch — выбор платформы.
-- **Загрузка**: архив `docker save` / OCI layout (`.tar` или `.tar.gz`) в указанный
-  `repo:tag`, с дедупликацией уже имеющихся блобов.
-- **Удаление**: тег или манифест по digest (в веб-интерфейсе, CLI и HTTP API);
-  подсказка при `405` от `registry:2` с выключенным `storage.delete.enabled`.
-  Диск освобождает сборка мусора реестра:
+Web panel and CLI for Docker Registry (Distribution API v2 / OCI Distribution Spec).
+A single static binary with no external dependencies: it works both as a terminal
+utility and as a service — standalone or as a sidecar next to the registry.
+
+- **Browse**: repository catalog, tags, manifests (images, multi-platform indexes,
+  OCI artifacts), image config, layers, build history.
+- **Export**: a full image (`.tar`, compatible with `docker load` and OCI Image
+  Layout), a manifest, a single layer or the config. Multi-arch: platform selection.
+- **Import**: a `docker save` / OCI layout archive (`.tar` or `.tar.gz`) into a given
+  `repo:tag`, deduplicating blobs that already exist.
+- **Pull from external registries**: import an image from a registry that is not in
+  the configuration (Docker Hub, ghcr.io, quay.io, private ones) with one-time
+  credentials that are never stored; SSRF shield for source addresses.
+- **Delete**: a tag or a manifest by digest (web UI, CLI and HTTP API); a hint when
+  `registry:2` answers `405` with `storage.delete.enabled` turned off. Disk space is
+  reclaimed by the registry garbage collection:
   `docker exec registry registry garbage-collect /etc/docker/registry/config.yml`.
-- **Копирование между реестрами**: серверное копирование образа из одного
-  подключённого реестра в другой с сохранением digest; multi-arch индекс целиком
-  или одна платформа.
-- **Несколько реестров** в одной панели; Basic и Bearer (token) аутентификация к реестрам,
-  режим только для чтения.
-- **Настройки только в YAML** (один файл, несколько файлов или каталог `conf.d/`),
-  изменения применяются на лету; невалидная конфигурация не ломает работающий сервис.
-- **Доступ к панели**: localhost без аутентификации по умолчанию; HTTP Basic (открытый
-  пароль, файл или PBKDF2-хеш); HTTP или HTTPS с собственным либо автоматически
-  созданным самоподписанным сертификатом.
-- **Интерфейс**: светлая/тёмная тема, панель списка + панель сведений, операции по
-  правой кнопке мыши, клавиатурная навигация.
+- **Copy between registries**: server-side image copy from one connected registry to
+  another, preserving digests; a multi-arch index as a whole or a single platform.
+- **Progress and cancellation**: long copy/pull operations stream NDJSON progress
+  events to the web UI (live counters, cancel button).
+- **Multiple registries** in one panel; Basic and Bearer (token) authentication to
+  registries, read-only mode.
+- **Configuration in YAML only** (a single file, several files or a `conf.d/`
+  directory), changes are applied hot; an invalid configuration never breaks the
+  running service.
+- **Panel access**: localhost without authentication by default; HTTP Basic (plain
+  password, file or PBKDF2 hash); HTTP or HTTPS with your own certificate or an
+  automatically generated self-signed one.
+- **UI**: light/dark theme, English/Russian/Chinese interface switcher (default set
+  by `ui.language`, the choice is remembered in the browser), list panel + details
+  panel, right-click operations, keyboard navigation.
 
-![Панель](docs/img/ui-light.png)
+![Panel](docs/img/ui-dark-en.png)
 
-## Быстрый старт
+## Quick start
 
 ```bash
-# реестр для экспериментов (distribution); REGISTRY_STORAGE_DELETE_ENABLED=true
-# включает удаление тегов/манифестов через панель (без него реестр отвечает 405)
+# a registry to experiment with (distribution); REGISTRY_STORAGE_DELETE_ENABLED=true
+# enables tag/manifest deletion via the panel (otherwise the registry answers 405)
 docker run -d -p 5001:5000 --name registry \
   -e REGISTRY_STORAGE_DELETE_ENABLED=true registry:2
 
-# или лёгкий OCI-реестр zot (образ под arm64; для amd64 используйте zot-linux-amd64)
+# or the lightweight OCI registry zot (arm64 image; for amd64 use zot-linux-amd64)
 docker run -d --name my-zot -p 5002:5000 ghcr.io/project-zot/zot-linux-arm64:latest
 
-# сборка (Go ≥ 1.24) — или скачайте бинарь со страницы Releases
+# build (Go ≥ 1.24) — or download the binary from the Releases page
 make build                      # → bin/regpanel
 
-# панель на http://127.0.0.1:8080 для одного реестра, без файла конфигурации
-bin/regpanel --url http://localhost:5001 serve      # для distribution
-bin/regpanel --url http://localhost:5002 serve      # для zot
+# panel at http://127.0.0.1:8080 for a single registry, no config file
+bin/regpanel --url http://localhost:5001 serve      # for distribution
+bin/regpanel --url http://localhost:5002 serve      # for zot
 
-# или с конфигурацией
+# or with a configuration
 bin/regpanel -c examples/regpanel.yaml serve
 ```
 
-Удаление тега/манифеста записи в реестре убирает сразу, но диск освобождает только
-сборка мусора реестра. Для `registry:2` после удаления выполните:
+Deleting a tag/manifest removes the record from the registry immediately, but disk
+space is reclaimed only by garbage collection. For `registry:2`, run this after
+deletion:
 
 ```bash
 docker exec registry registry garbage-collect /etc/docker/registry/config.yml
 ```
 
-Контейнер:
+Container:
 
 ```bash
 docker run --rm -p 127.0.0.1:8080:8080 \
@@ -66,64 +75,70 @@ docker run --rm -p 127.0.0.1:8080:8080 \
   ghcr.io/alekseybb197/regpanel:latest
 ```
 
-> В контейнере `server.listen` должен быть `0.0.0.0:8080`, иначе порт не будет доступен
-> снаружи. Для доступа не с localhost включайте `server.auth.basic` (и TLS).
+> In a container `server.listen` must be `0.0.0.0:8080`, otherwise the port is not
+> reachable from outside. If you expose the panel beyond localhost, enable
+> `server.auth.basic` (and TLS).
 
 ## CLI
 
-```text
-regpanel [-c конфиг]... [-r реестр] [--url URL] <команда>
+Global flags (`-c`, `-r`, `--url`, `--json`, `--insecure`) are accepted both before
+and after the command name.
 
-serve                         веб-панель
-registries [--ping]           реестры из конфигурации
-repos                         каталог
-tags <repo>                   теги
-manifest <ref> [--platform]   манифест (JSON)
-config <ref> [--platform]     конфигурация образа (JSON)
-export <ref> -o img.tar       выгрузить образ (docker load / OCI layout)
-layer <repo@digest> -o file   выгрузить слой
-import <img.tar> <repo:tag>   загрузить образ
-delete <repo:tag|repo@digest> удалить тег или манифест [-y]
-copy <src-ref> <dst-repo:tag> --to <реестр>  копировать образ [--platform]
-check-config                  проверить конфигурацию
-hash-password                 PBKDF2-хеш пароля для server.auth
-healthcheck                   проверка живости сервиса (Docker HEALTHCHECK)
+```text
+regpanel [-c config]... [-r registry] [--url URL] <command>
+
+serve                         web panel
+registries [--ping]           registries from the configuration
+repos                         catalog
+tags <repo>                   tags
+manifest <ref> [--platform]   manifest (JSON)
+config <ref> [--platform]     image config (JSON)
+export <ref> -o img.tar       export an image (docker load / OCI layout)
+layer <repo@digest> -o file   export a layer
+import <img.tar> <repo:tag>   import an image
+pull <source> <repo:tag> --to <registry>  import from an external registry
+delete <repo:tag|repo@digest> delete a tag or a manifest [-y]
+copy <src-ref> <dst-repo:tag> --to <registry>  copy an image [--platform]
+check-config                  validate the configuration
+hash-password                 PBKDF2 password hash for server.auth
+healthcheck                   liveness check (Docker HEALTHCHECK)
 ```
 
-Примеры:
+Examples:
 
 ```bash
 regpanel -r prod tags team/api
 regpanel export team/api:1.4.2 --platform linux/arm64 -o api.tar && docker load -i api.tar
 docker save myapp:dev | gzip > myapp.tar.gz && regpanel import myapp.tar.gz team/myapp:dev
-regpanel delete team/api:1.4.1           # удалить тег (спросит подтверждение)
-regpanel delete team/api@sha256:… -y     # удалить манифест по digest без вопроса
-regpanel -r staging copy team/api:1.4.2 team/api:1.4.2 --to prod   # перенести образ между реестрами
+regpanel pull nginx:1.25 team/nginx:1.25 --to prod
+regpanel delete team/api:1.4.1           # delete a tag (asks for confirmation)
+regpanel delete team/api@sha256:… -y     # delete a manifest by digest, no prompt
+regpanel -r staging copy team/api:1.4.2 team/api:1.4.2 --to prod   # move an image between registries
 regpanel --json repos | jq -r '.repositories[]'
 printf '%s' 'S3cret!' | regpanel hash-password
 ```
 
-## Документация
+## Documentation
 
-| Документ | Содержание |
+| Document | Contents |
 |---|---|
-| [docs/architecture.md](docs/architecture.md) | устройство, диаграммы, потоки данных |
-| [docs/configuration.md](docs/configuration.md) | все параметры YAML, слияние файлов, hot-reload |
-| [docs/deployment.md](docs/deployment.md) | бинарь + systemd, Docker, сайдкар в Compose и Kubernetes, TLS, auth |
-| [docs/usage.md](docs/usage.md) | интерфейс, горячие клавиши, HTTP API |
-| [docs/security.md](docs/security.md) | модель угроз и меры защиты |
-| [docs/testing.md](docs/testing.md) | юнит-тесты, стенд, CI |
+| [docs/architecture.md](docs/architecture.md) | design, diagrams, data flows |
+| [docs/configuration.md](docs/configuration.md) | all YAML parameters, file merging, hot-reload |
+| [docs/deployment.md](docs/deployment.md) | binary + systemd, Docker, sidecar in Compose and Kubernetes, TLS, auth |
+| [docs/usage.md](docs/usage.md) | UI, hotkeys, HTTP API |
+| [docs/security.md](docs/security.md) | threat model and countermeasures |
+| [docs/testing.md](docs/testing.md) | unit tests, testbed, CI |
 
-## Разработка
+## Development
 
 ```bash
-make test     # юнит-тесты с -race
+make test     # unit tests with -race
 make lint     # gofmt, go vet, staticcheck
-make e2e      # стенд registry:2 + сайдкар в docker compose и стендовые тесты
-make docker   # образ
+make e2e      # registry:2 + sidecar testbed in docker compose, plus e2e tests
+make docker   # container image
 ```
 
-Участие в разработке — процесс, ветки, стандарты кода и требования к PR:
-[CONTRIBUTING.md](CONTRIBUTING.md). Шаблоны issues — в `.github/ISSUE_TEMPLATE/`.
+Contributing — process, branches, code standards and PR requirements:
+[CONTRIBUTING.md](CONTRIBUTING.md). Issue templates are in `.github/ISSUE_TEMPLATE/`.
 
-Изменения фиксируются в [CHANGELOG.md](CHANGELOG.md).
+Changes are recorded in [CHANGELOG.md](CHANGELOG.md).
