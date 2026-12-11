@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-11
+
 ### Добавлено
 
 - Корневое `README.md` переведено на английский по умолчанию; русская и китайская
@@ -128,3 +130,7 @@
   `examples/regpanel.yaml` и `deploy/compose`. Добавлена команда освобождения диска
   `docker exec registry registry garbage-collect /etc/docker/registry/config.yml`.
 - В `.gitignore` добавлены файлы `.DS_Store`.
+- Шаг `govulncheck` в CI выполняется с `GOTOOLCHAIN=auto`: `govulncheck@latest`
+  (x/vuln v1.8+) требует Go новее, чем `go.mod` (1.24), а `setup-go` ставит
+  `GOTOOLCHAIN=local` — шаг падал. Проверка уязвимостей скачивает собственный
+  тулчейн; сборка и тесты проекта остаются на версии из `go.mod`.
