@@ -35,7 +35,7 @@ utility and as a service — standalone or as a sidecar next to the registry.
   by `ui.language`, the choice is remembered in the browser), list panel + details
   panel, right-click operations, keyboard navigation.
 
-![Panel](docs/img/ui-light.png)
+![Panel](docs/img/ui-dark-en.png)
 
 ## Quick start
 
