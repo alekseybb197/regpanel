@@ -59,6 +59,10 @@ bin/regpanel --url http://localhost:5002 serve      # for zot
 bin/regpanel -c examples/regpanel.yaml serve
 ```
 
+> **macOS:** binaries downloaded from the release archives are quarantined by
+> Gatekeeper. If macOS refuses to run the binary, remove the attribute once:
+> `xattr -d com.apple.quarantine <path to regpanel>`.
+
 Deleting a tag/manifest removes the record from the registry immediately, but disk
 space is reclaimed only by garbage collection. For `registry:2`, run this after
 deletion:

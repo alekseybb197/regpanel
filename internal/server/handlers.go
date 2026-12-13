@@ -70,6 +70,8 @@ func (s *Server) routes() http.Handler {
 	})
 	mux.HandleFunc("DELETE /api/registries/{reg}/tag", s.withRegistry(s.handleDeleteTag))
 	mux.HandleFunc("DELETE /api/registries/{reg}/manifest", s.withRegistry(s.handleDeleteManifest))
+	mux.HandleFunc("POST /api/registries/{reg}/cleanup", s.withRegistry(s.handleCleanup))
+	mux.HandleFunc("POST /api/registries/{reg}/gc", s.withRegistry(s.handleGC))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "unknown API endpoint")
 	})
@@ -103,6 +105,10 @@ func errorStatus(err error) int {
 	switch {
 	case errors.Is(err, registry.ErrReadOnly):
 		return http.StatusForbidden
+	case errors.Is(err, registry.ErrContainerAPIUnsupported):
+		return http.StatusBadRequest
+	case errors.Is(err, registry.ErrGCInProgress):
+		return http.StatusConflict
 	case errors.Is(err, context.DeadlineExceeded):
 		return http.StatusGatewayTimeout
 	case errors.Is(err, errBadRequest):
@@ -223,6 +229,8 @@ type registryInfo struct {
 	URL      string `json:"url"`
 	PullHost string `json:"pullHost"`
 	ReadOnly bool   `json:"readOnly"`
+	// ContainerAPI — настроен ли провайдерский API (cleanup/GC в UI).
+	ContainerAPI bool `json:"containerAPI"`
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
@@ -230,7 +238,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	regs := make([]registryInfo, 0, len(st.order))
 	for _, n := range st.registryNames() {
 		c := st.registries[n]
-		regs = append(regs, registryInfo{Name: n, URL: c.URL(), PullHost: c.PullHost(), ReadOnly: c.ReadOnly()})
+		regs = append(regs, registryInfo{Name: n, URL: c.URL(), PullHost: c.PullHost(), ReadOnly: c.ReadOnly(), ContainerAPI: c.HasContainerAPI()})
 	}
 	user := ""
 	if st.auth != nil {
@@ -866,5 +874,76 @@ func (s *Server) handleDeleteManifest(w http.ResponseWriter, r *http.Request, c 
 	}
 	s.log.Info("manifest deleted", "registry", c.Name(), "repo", repo, "ref", ref)
 	writeJSON(w, http.StatusOK, map[string]any{"repository": repo, "reference": ref})
+	return nil
+}
+
+// handleCleanup пакетно удаляет ссылки (теги/digest) репозитория через
+// провайдерский Container API. Тело: {"repo": "...", "references": ["v1", …]}.
+func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request, c *registry.Client) error {
+	if c.ReadOnly() {
+		return registry.ErrReadOnly
+	}
+	var req struct {
+		Repo       string   `json:"repo"`
+		References []string `json:"references"`
+	}
+	body := http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := json.NewDecoder(body).Decode(&req); err != nil {
+		return badRequest("invalid JSON body: %v", err)
+	}
+	if req.Repo == "" {
+		return badRequest("repo is required")
+	}
+	if err := registry.ValidateRepository(req.Repo); err != nil {
+		return badRequest("%v", err)
+	}
+	if len(req.References) == 0 {
+		return badRequest("references must not be empty")
+	}
+	if len(req.References) > 1000 {
+		return badRequest("too many references (%d, max 1000)", len(req.References))
+	}
+	seen := make(map[string]bool, len(req.References))
+	refs := make([]string, 0, len(req.References))
+	for _, ref := range req.References {
+		if err := registry.ValidateReference(ref); err != nil {
+			return badRequest("reference %q: %v", ref, err)
+		}
+		if seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		refs = append(refs, ref)
+	}
+	res, err := c.Cleanup(r.Context(), req.Repo, refs)
+	if err != nil {
+		return err
+	}
+	s.log.Info("cleanup done", "registry", c.Name(), "repo", req.Repo, "deleted", len(res.Deleted), "failed", len(res.Failed))
+	writeJSON(w, http.StatusOK, map[string]any{"repository": req.Repo, "deleted": res.Deleted, "failed": res.Failed})
+	return nil
+}
+
+// handleGC запускает сборку мусора реестра через провайдерский Container API
+// (асинхронно; 409 — GC уже идёт). Тело: {"deleteUntagged": true} — может отсутствовать.
+func (s *Server) handleGC(w http.ResponseWriter, r *http.Request, c *registry.Client) error {
+	if c.ReadOnly() {
+		return registry.ErrReadOnly
+	}
+	var req struct {
+		DeleteUntagged bool `json:"deleteUntagged"`
+	}
+	if r.Body != nil && r.Body != http.NoBody {
+		body := http.MaxBytesReader(w, r.Body, 4<<10)
+		if err := json.NewDecoder(body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			return badRequest("invalid JSON body: %v", err)
+		}
+	}
+	res, err := c.GarbageCollect(r.Context(), req.DeleteUntagged)
+	if err != nil {
+		return err
+	}
+	s.log.Info("garbage collection started", "registry", c.Name(), "deleteUntagged", req.DeleteUntagged)
+	writeJSON(w, http.StatusOK, map[string]any{"started": res.Started, "deleteUntagged": req.DeleteUntagged})
 	return nil
 }

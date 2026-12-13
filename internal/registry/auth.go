@@ -105,27 +105,33 @@ func newAuthenticator(username, password, token string) *authenticator {
 	return &authenticator{username: username, password: password, staticToken: token, tokens: map[string]cachedToken{}}
 }
 
-// apply добавляет заголовок Authorization по уже известной схеме.
-func (a *authenticator) apply(req *http.Request, scope string) {
+// apply добавляет заголовок Authorization по уже известной схеме. Возвращает
+// true, если запрос ушёл с учётными данными: от этого зависит, имеет ли смысл
+// повтор после 401 (если креды уже были отправлены и отвергнуты — нет).
+func (a *authenticator) apply(req *http.Request, scope string) bool {
 	if a.staticToken != "" {
 		req.Header.Set("Authorization", "Bearer "+a.staticToken)
-		return
+		return true
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	switch a.scheme {
 	case "basic":
 		req.SetBasicAuth(a.username, a.password)
+		return true
 	case "bearer":
 		if t, ok := a.tokens[scope]; ok && time.Now().Before(t.expires) {
 			req.Header.Set("Authorization", "Bearer "+t.token)
+			return true
 		}
 	}
+	return false
 }
 
 // handleChallenge обрабатывает 401: выбирает схему и при необходимости получает токен.
-// Возвращает true, если запрос стоит повторить.
-func (a *authenticator) handleChallenge(ctx context.Context, hc *http.Client, resp *http.Response, scope string) (bool, error) {
+// authSent — уходил ли отвергнутый запрос с учётными данными. Возвращает true,
+// если запрос стоит повторить.
+func (a *authenticator) handleChallenge(ctx context.Context, hc *http.Client, resp *http.Response, scope string, authSent bool) (bool, error) {
 	if a.staticToken != "" {
 		return false, nil
 	}
@@ -142,10 +148,13 @@ func (a *authenticator) handleChallenge(ctx context.Context, hc *http.Client, re
 				return false, nil
 			}
 			a.mu.Lock()
-			retry := a.scheme != "basic"
 			a.scheme = "basic"
 			a.mu.Unlock()
-			return retry, nil
+			// Basic-креды детерминированы: если они уже были отправлены и
+			// отвергнуты — повтор бессмысленен (иначе цикл на неверном пароле).
+			// Отсутствие заголовка в отвергнутом запросе — повод повторить,
+			// даже если схему параллельно выставил другой запрос.
+			return !authSent, nil
 		}
 	}
 	return false, nil

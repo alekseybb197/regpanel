@@ -84,6 +84,57 @@ read -rs P && printf '%s' "$P" | regpanel hash-password   # pbkdf2-sha256$600000
 | `timeout` | `60s` | таймаут API-запросов (загрузка/выгрузка блобов им не ограничена) |
 | `pageSize` | `500` | размер страницы пагинации каталога и тегов |
 | `readOnly` | `false` | запретить загрузку и удаление образов через панель/CLI |
+| `containerAPI` | — | провайдерский API каталога/удаления вместо `/v2/_catalog` (см. ниже); без него — только Docker Registry API v2 |
+
+#### registries[].containerAPI
+
+У ряда провайдеров (напр. Selectel Container Registry) Docker Registry API v2 не отдаёт
+каталог (`/v2/_catalog` — 404), но есть собственный Container API для просмотра и удаления.
+Панель использует его для **просмотра (каталог, теги, проверка подключения), удаления
+тегов/манифестов, пакетной очистки и сборки мусора**; сами образы (манифесты, блобы,
+загрузка/выгрузка/копирование) по-прежнему идут через v2 по `url` реестра.
+
+| Ключ | По умолчанию | Описание |
+|---|---|---|
+| `containerAPI.url` | обязательно | база API, напр. `https://cr.selcloud.ru/api` (путь `/api` включается в URL) |
+| `containerAPI.registry` | обязательно | имя или id реестра у провайдера |
+| `containerAPI.repoPrefix` | — | префикс имён репозиториев в пути Docker API (обычно имя реестра: образ `cr.selcloud.ru/<registry>/<image>`); пусто — имена как есть |
+| `containerAPI.token` / `tokenFile` | — | готовый токен для заголовка `X-Auth-Token` (альтернатива `iam`; ровно один источник) |
+| `containerAPI.iam` | — | динамическое получение токена через OpenStack Identity v3 (ровно один из `iam`/`token`/`tokenFile`) |
+| `containerAPI.iam.authURL` | обязательно | адрес выпуска токенов, напр. `https://cloud.api.selcloud.ru/identity/v3/auth/tokens` |
+| `containerAPI.iam.username` | обязательно | сервисный пользователь OpenStack |
+| `containerAPI.iam.password` / `passwordFile` | обязательно | ровно одно |
+| `containerAPI.iam.domain` | обязательно | имя домена — номер аккаунта; используется и для пользователя, и для проекта |
+| `containerAPI.iam.project` | обязательно | имя или id проекта в аккаунте, в scope которого выпускается токен |
+
+IAM-токен кешируется и обновляется автоматически за 5 минут до истечения (TTL из ответа
+Identity v3, иначе 24 ч); при `401` от Container API токен сбрасывается и запрос повторяется
+один раз. Учётные данные IAM — такие же секреты: читаются из файлов и попадают в отслеживание
+изменений.
+
+Пример (Selectel):
+
+```yaml
+registries:
+- name: container_api
+  url: https://cr.selcloud.ru         # энтрипоинт Docker API (манифесты, блобы)
+  username: ${SEL_REGISTRY_USER}      # учётки Docker API — для манифестов/блобов
+  passwordFile: /run/secrets/registry_password
+  containerAPI:
+    url: https://cr.selcloud.ru/api
+    registry: my-registry             # имя или id реестра
+    repoPrefix: my-registry           # репозитории Docker API: my-registry/<image>
+    iam:
+      authURL: https://cloud.api.selcloud.ru/identity/v3/auth/tokens
+      username: ${SEL_API_USER}       # сервисный пользователь
+      passwordFile: /run/secrets/iam_password
+      domain: my-domain               # имя аккаунта
+      project: my-project             # имя проекта в аккаунте
+```
+
+`ping` (`regpanel registries --ping`, `/api/registries/{reg}/ping`) для таких реестров
+проверяет доступность провайдера (Container API), а не Docker-учёток: манифесты требуют
+отдельного токена реестра (`username`/`password`/`token` в блоке реестра).
 
 ### log, ui, watch
 
@@ -106,6 +157,7 @@ read -rs P && printf '%s' "$P" | regpanel hash-password   # pbkdf2-sha256$600000
 | сертификат/ключ (содержимое файлов) | сразу, через `GetCertificate`, без разрыва соединений |
 | `log.level` | сразу |
 | `server.externalRegistries` | сразу — эндпоинт `pull` проверяет щит при каждом запросе; креды источника в конфиг не записываются |
+| `containerAPI` (включая `iam.*`, `tokenFile`, `passwordFile`) | сразу — секретные файлы в том же отслеживании (sha256 содержимого), что и остальные |
 | `ui.title`, `ui.language` | сразу — отдаются через `/api/info`; открытая вкладка подхватит значение при следующей перезагрузке, если в браузере нет собственного выбора |
 | `listen`, `tls.enabled` | graceful перезапуск листенера; если новый адрес занят — откат на прежний |
 | `log.format`, `watch.enabled` | требуют перезапуска процесса |

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -72,6 +73,34 @@ func TestCatalogTagsAllAuthModes(t *testing.T) {
 				t.Fatalf("expected 404 NAME_UNKNOWN, got %v", err)
 			}
 		})
+	}
+}
+
+// TestConcurrentFirstRequestsBasic — регрессия: два параллельных первых запроса к
+// реестру с Basic-аутентификацией. Оба стартуют без кредов и получают 401; когда
+// первый выставляет схему basic, второй не должен решить, что креды уже были
+// отправлены и отвергнуты (иначе он отдаёт ложный 401 наружу). Раньше признак
+// повтора брался из общей схемы, а не из того, что реально ушло в запросе.
+func TestConcurrentFirstRequestsBasic(t *testing.T) {
+	fr := registrytest.New(registrytest.AuthBasic)
+	defer fr.Close()
+	fr.SeedImage("app", "v1", "amd64", 1)
+	c := newClient(t, fr)
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := c.Catalog(context.Background()); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("parallel first catalog request failed: %v", err)
 	}
 }
 

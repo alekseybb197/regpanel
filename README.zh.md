@@ -55,6 +55,9 @@ bin/regpanel --url http://localhost:5002 serve      # 用于 zot
 bin/regpanel -c examples/regpanel.yaml serve
 ```
 
+> **macOS：** 从发布压缩包下载的二进制文件会被 Gatekeeper 隔离。若 macOS 拒绝运行，
+> 请执行一次：`xattr -d com.apple.quarantine <regpanel 的路径>`。
+
 删除标签/清单会立即移除 registry 中的记录，但磁盘空间只有垃圾回收才会释放。
 对于 `registry:2`，删除后请执行：
 
