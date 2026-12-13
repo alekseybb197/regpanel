@@ -60,6 +60,10 @@ bin/regpanel --url http://localhost:5002 serve      # для zot
 bin/regpanel -c examples/regpanel.yaml serve
 ```
 
+> **macOS:** бинарь из релизного архива помечается карантином Gatekeeper. Если macOS
+> отказывается запускать его, снимите атрибут один раз:
+> `xattr -d com.apple.quarantine <путь к regpanel>`.
+
 Удаление тега/манифеста записи в реестре убирает сразу, но диск освобождает только
 сборка мусора реестра. Для `registry:2` после удаления выполните:
 

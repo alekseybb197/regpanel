@@ -47,6 +47,8 @@ const usage = `regpanel — веб-панель и CLI для Docker Registry (D
   copy <src-ref> <dst-repo:tag> --to <реестр>  скопировать образ в другой реестр [--platform]
   pull <внешняя-ссылка> <dst-repo:tag> --to <реестр>  импортировать образ из внешнего реестра (Docker Hub, ghcr.io, приватный) [--platform]
   delete <repo:tag|repo@digest> удалить тег или манифест из реестра [-y]
+  cleanup <repo> <ref>…         пакетное удаление ссылок через Container API [-y]
+  gc [--untagged]               запустить сборку мусора реестра (Container API) [-y]
   check-config                  проверить конфигурацию
   healthcheck [--url URL]       проверить /healthz запущенного сервиса (для Docker HEALTHCHECK)
   hash-password                 PBKDF2-хеш пароля для server.auth (пароль из stdin)
@@ -161,6 +163,10 @@ func run(ctx context.Context, args []string, e env) int {
 		err = cmdPull(ctx, g, cargs, e)
 	case "delete", "rm":
 		err = cmdDelete(ctx, g, cargs, e)
+	case "cleanup":
+		err = cmdCleanup(ctx, g, cargs, e)
+	case "gc":
+		err = cmdGC(ctx, g, cargs, e)
 	case "check-config":
 		err = cmdCheck(g, e)
 	case "healthcheck":
@@ -986,7 +992,12 @@ func cmdDelete(ctx context.Context, g globals, args []string, e env) error {
 }
 
 func confirmDelete(e env, target string) error {
-	fmt.Fprintf(e.stderr, "Удалить %s? Это нельзя отменить. Введите \"yes\" для подтверждения: ", target)
+	return confirmPrompt(e, fmt.Sprintf("Удалить %s? Это нельзя отменить", target))
+}
+
+// confirmPrompt запрашивает текстовое подтверждение (y/yes/да).
+func confirmPrompt(e env, question string) error {
+	fmt.Fprintf(e.stderr, "%s. Введите \"yes\" для подтверждения: ", question)
 	line, err := bufio.NewReader(io.LimitReader(e.stdin, 4096)).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return err
@@ -995,7 +1006,88 @@ func confirmDelete(e env, target string) error {
 	case "y", "yes", "да":
 		return nil
 	}
-	return usagef("удаление отменено (для неинтерактивного запуска используйте -y)")
+	return usagef("операция отменена (для неинтерактивного запуска используйте -y)")
+}
+
+// cmdCleanup пакетно удаляет ссылки (теги/digest) репозитория через провайдерский
+// Container API. Требуется настроенный containerAPI у реестра.
+func cmdCleanup(ctx context.Context, g globals, args []string, e env) error {
+	fs := flag.NewFlagSet("cleanup", flag.ContinueOnError)
+	yes := fs.Bool("y", false, "не спрашивать подтверждение")
+	fs.BoolVar(yes, "yes", false, "не спрашивать подтверждение")
+	pos, err := parse(fs, args, e)
+	if err != nil {
+		return err
+	}
+	if len(pos) < 2 {
+		return usagef("использование: cleanup <repo> <ref>… [-y]")
+	}
+	repo, refs := pos[0], pos[1:]
+	if err := registry.ValidateRepository(repo); err != nil {
+		return usageError{err.Error()}
+	}
+	for _, ref := range refs {
+		if err := registry.ValidateReference(ref); err != nil {
+			return usageError{fmt.Sprintf("reference %q: %v", ref, err)}
+		}
+	}
+	c, err := client(g, e)
+	if err != nil {
+		return err
+	}
+	if !*yes {
+		if err := confirmPrompt(e, fmt.Sprintf("Удалить %d ссылок из %s/%s? Это нельзя отменить", len(refs), c.Name(), repo)); err != nil {
+			return err
+		}
+	}
+	res, err := c.Cleanup(ctx, repo, refs)
+	if err != nil {
+		return err
+	}
+	if g.json {
+		return writeJSON(e.stdout, map[string]any{
+			"registry": c.Name(), "repository": repo,
+			"deleted": res.Deleted, "failed": res.Failed,
+		})
+	}
+	fmt.Fprintf(e.stdout, "cleanup %s/%s: удалено %d, ошибок %d\n", c.Name(), repo, len(res.Deleted), len(res.Failed))
+	for _, f := range res.Failed {
+		fmt.Fprintf(e.stderr, "  %s: %s\n", f.Reference, f.Error)
+	}
+	if len(res.Failed) > 0 {
+		return errors.New("не все ссылки удалены")
+	}
+	return nil
+}
+
+// cmdGC запускает сборку мусора реестра через провайдерский Container API.
+func cmdGC(ctx context.Context, g globals, args []string, e env) error {
+	fs := flag.NewFlagSet("gc", flag.ContinueOnError)
+	yes := fs.Bool("y", false, "не спрашивать подтверждение")
+	fs.BoolVar(yes, "yes", false, "не спрашивать подтверждение")
+	untagged := fs.Bool("untagged", false, "удалить также образы без тегов")
+	if _, err := parse(fs, args, e); err != nil {
+		return err
+	}
+	c, err := client(g, e)
+	if err != nil {
+		return err
+	}
+	if !*yes {
+		if err := confirmPrompt(e, fmt.Sprintf("Запустить сборку мусора в %s?", c.Name())); err != nil {
+			return err
+		}
+	}
+	res, err := c.GarbageCollect(ctx, *untagged)
+	if err != nil {
+		return err
+	}
+	if g.json {
+		return writeJSON(e.stdout, map[string]any{"registry": c.Name(), "started": res.Started, "deleteUntagged": *untagged})
+	}
+	fmt.Fprintf(e.stdout, "сборка мусора запущена в %s (delete-untagged=%t)\n", c.Name(), *untagged)
+	fmt.Fprintln(e.stderr, "примечание: GC выполняется асинхронно; следите за статусом в панели или у провайдера")
+	return nil
 }
 
 func cmdCheck(g globals, e env) error {

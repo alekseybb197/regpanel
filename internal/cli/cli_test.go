@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -110,7 +111,7 @@ func TestCLIDelete(t *testing.T) {
 	_ = os.WriteFile(cfg, []byte("registries:\n- name: ro\n  url: "+fr.URL()+"\n  readOnly: true\n"), 0o600)
 
 	// Отказ без подтверждения (пустой stdin) — тег остаётся.
-	if r := runCLI(t, envs, "", u, "delete", "app:v1"); r.code != 2 || !strings.Contains(r.stderr, "отменено") {
+	if r := runCLI(t, envs, "", u, "delete", "app:v1"); r.code != 2 || !strings.Contains(r.stderr, "отменена") {
 		t.Fatalf("unconfirmed delete must abort: %+v", r)
 	}
 	if _, ok := fr.HasTag("app", "v1"); !ok {
@@ -140,6 +141,116 @@ func TestCLIDelete(t *testing.T) {
 	// Битая ссылка — ошибка использования.
 	if r := runCLI(t, envs, "", u, "delete", "app"); r.code != 2 {
 		t.Fatalf("reference without tag/digest must be usage error: %+v", r)
+	}
+}
+
+func TestCLIContainerAPICleanupAndGC(t *testing.T) {
+	fc := registrytest.NewContainer()
+	defer fc.Close()
+	fc.Seed(map[string][]registrytest.CTag{
+		"team/app": {{Tag: "v1", Digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111"}, {Tag: "v2", Digest: "sha256:2222222222222222222222222222222222222222222222222222222222222222"}},
+	})
+	fc.CleanupFails["ghost"] = true
+	dir := t.TempDir()
+	writeCfg := func(path, extra string) {
+		_ = os.WriteFile(path, fmt.Appendf(nil, `registries:
+- name: sel
+  url: 'http://cr.invalid'
+  containerAPI:
+    url: '%s'
+    registry: test-registry
+    iam:
+      authURL: '%s'
+      username: api-user
+      password: pw
+      domain: d
+      project: p
+%s`, fc.URL(), fc.IdentityURL(), extra), 0o600)
+	}
+	cfg := filepath.Join(dir, "sel.yaml")
+	writeCfg(cfg, "- name: ro\n  url: 'http://cr.invalid'\n  readOnly: true\n  containerAPI: {url: '"+fc.URL()+"', registry: test-registry, token: '"+fc.Token+"'}\n- name: plain\n  url: 'http://cr.invalid'\n")
+	envs := map[string]string{"XDG_CONFIG_HOME": dir}
+
+	// registries --ping: доступность проверяется через Container API (фейк-адрес недоступен как v2).
+	r := runCLI(t, envs, "", "-c", cfg, "--json", "registries", "--ping")
+	var rows []struct {
+		Name   string `json:"name"`
+		Status string `json:"status"`
+	}
+	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &rows) != nil || len(rows) != 3 {
+		t.Fatalf("registries: %+v %s", r, r.stdout)
+	}
+	if rows[0].Status != "ok" || !strings.HasPrefix(rows[2].Status, "ERROR") {
+		t.Fatalf("ping statuses: %+v", rows)
+	}
+
+	// cleanup без подтверждения — отмена (код 2), ссылки на месте.
+	if r := runCLI(t, envs, "", "-c", cfg, "cleanup", "team/app", "v1"); r.code != 2 || !strings.Contains(r.stderr, "отменена") {
+		t.Fatalf("unconfirmed cleanup must abort: %+v", r)
+	}
+	if len(fc.Repos()["team/app"]) != 2 {
+		t.Fatal("cleanup ran without confirmation")
+	}
+	// cleanup -y: v1 удалён, ghost — ошибка провайдера → код 1, список failed в stderr.
+	r = runCLI(t, envs, "", "-c", cfg, "cleanup", "team/app", "v1", "ghost", "-y")
+	if r.code != 1 || !strings.Contains(r.stdout, "удалено 1, ошибок 1") || !strings.Contains(r.stderr, "ghost: in use") {
+		t.Fatalf("cleanup partial: %+v", r)
+	}
+	if got := fc.Repos()["team/app"]; len(got) != 1 || got[0].Tag != "v2" {
+		t.Fatalf("repos after cleanup: %+v", got)
+	}
+	// cleanup с подтверждением "yes" по stdin + --json.
+	r = runCLI(t, envs, "yes\n", "-c", cfg, "--json", "cleanup", "team/app", "v2")
+	var cres struct {
+		Deleted []string `json:"deleted"`
+		Failed  []any    `json:"failed"`
+	}
+	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &cres) != nil || len(cres.Deleted) != 1 || cres.Deleted[0] != "v2" || len(cres.Failed) != 0 {
+		t.Fatalf("cleanup json: %+v %s", r, r.stdout)
+	}
+	// Ошибки использования cleanup: нет репо/ссылок, битая ссылка, readOnly, нет backend.
+	if r := runCLI(t, envs, "", "-c", cfg, "cleanup", "team/app", "-y"); r.code != 2 {
+		t.Fatalf("cleanup without refs must be usage error: %+v", r)
+	}
+	if r := runCLI(t, envs, "", "-c", cfg, "cleanup", "BAD..NAME", "v1", "-y"); r.code != 2 {
+		t.Fatalf("cleanup bad repo: %+v", r)
+	}
+	if r := runCLI(t, envs, "yes\n", "-c", cfg, "cleanup", "team/app", "v1", "-r", "ro"); r.code != 1 || !strings.Contains(r.stderr, "read-only") {
+		t.Fatalf("cleanup read-only: %+v", r)
+	}
+	if r := runCLI(t, envs, "", "-c", cfg, "cleanup", "team/app", "v1", "-r", "plain", "-y"); r.code != 1 || !strings.Contains(r.stderr, "containerAPI") {
+		t.Fatalf("cleanup without backend: %+v", r)
+	}
+
+	// gc: отмена без подтверждения, запуск с --untagged, --json, повторный 409.
+	if r := runCLI(t, envs, "", "-c", cfg, "gc"); r.code != 2 || !strings.Contains(r.stderr, "отменена") {
+		t.Fatalf("unconfirmed gc must abort: %+v", r)
+	}
+	r = runCLI(t, envs, "", "-c", cfg, "gc", "-y", "--untagged")
+	if r.code != 0 || !strings.Contains(r.stdout, "запущена") || !strings.Contains(r.stdout, "delete-untagged=true") || !strings.Contains(r.stderr, "асинхронно") {
+		t.Fatalf("gc: %+v", r)
+	}
+	if len(fc.GCCalls) != 1 || fc.GCCalls[0] != "true" {
+		t.Fatalf("gc calls: %v", fc.GCCalls)
+	}
+	r = runCLI(t, envs, "", "-c", cfg, "--json", "gc", "-y")
+	var gres struct {
+		Started        bool `json:"started"`
+		DeleteUntagged bool `json:"deleteUntagged"`
+	}
+	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &gres) != nil || !gres.Started || gres.DeleteUntagged {
+		t.Fatalf("gc json: %+v %s", r, r.stdout)
+	}
+	fc.GCConflict = true
+	if r := runCLI(t, envs, "", "-c", cfg, "gc", "-y"); r.code != 1 || !strings.Contains(r.stderr, "already in progress") {
+		t.Fatalf("gc busy: %+v", r)
+	}
+	fc.GCConflict = false
+	if r := runCLI(t, envs, "", "-c", cfg, "gc", "-y", "-r", "ro"); r.code != 1 || !strings.Contains(r.stderr, "read-only") {
+		t.Fatalf("gc read-only: %+v", r)
+	}
+	if r := runCLI(t, envs, "", "-c", cfg, "gc", "-y", "-r", "plain"); r.code != 1 || !strings.Contains(r.stderr, "containerAPI") {
+		t.Fatalf("gc without backend: %+v", r)
 	}
 }
 

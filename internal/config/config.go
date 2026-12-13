@@ -114,6 +114,43 @@ type Registry struct {
 	PageSize int           `yaml:"pageSize"`
 	// ReadOnly — запретить загрузку и удаление образов в этом реестре.
 	ReadOnly bool `yaml:"readOnly"`
+	// ContainerAPI — провайдерский API каталога и удаления (напр. Selectel Container
+	// Registry, где /v2/_catalog не реализован). nil — только Docker Registry API v2.
+	// Данные (манифесты, блобы, загрузка/выгрузка) по-прежнему идут через v2.
+	ContainerAPI *ContainerAPI `yaml:"containerAPI"`
+}
+
+// ContainerAPI — подключение к провайдерскому Container Registry API.
+type ContainerAPI struct {
+	// URL — база API, напр. https://cr.selcloud.ru/api (путь /api включается в URL).
+	URL string `yaml:"url"`
+	// Registry — имя или id реестра у провайдера.
+	Registry string `yaml:"registry"`
+	// RepoPrefix — префикс имён репозиториев в пути Docker API (обычно имя реестра:
+	// образ cr.selcloud.ru/<registry>/<image> — репозиторий <registry>/<image>).
+	// Пусто — имена используются как есть.
+	RepoPrefix string `yaml:"repoPrefix"`
+	// Token — готовый токен для заголовка X-Auth-Token (альтернатива iam; см. iam —
+	// regpanel обновляет его сам по username/password через Identity v3).
+	Token     string `yaml:"token"`
+	TokenFile string `yaml:"tokenFile"`
+	// IAM — динамическое получение токена через OpenStack Identity v3.
+	IAM *IAM `yaml:"iam"`
+}
+
+// IAM — учётные данные OpenStack для получения IAM-токена.
+type IAM struct {
+	// AuthURL — адрес выпуска токенов, напр.
+	// https://cloud.api.selcloud.ru/identity/v3/auth/tokens.
+	AuthURL  string `yaml:"authURL"`
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+	// PasswordFile — пароль из файла (альтернатива password).
+	PasswordFile string `yaml:"passwordFile"`
+	// Domain — имя домена (аккаунта), используется и для пользователя, и для проекта.
+	Domain string `yaml:"domain"`
+	// Project — имя или id проекта, в scope которого выпускается токен.
+	Project string `yaml:"project"`
 }
 
 // Log — журналирование.
@@ -228,6 +265,14 @@ func (c *Config) ApplyDefaults() {
 				r.PullHost = u.Host
 			}
 		}
+		if ca := r.ContainerAPI; ca != nil {
+			ca.URL = strings.TrimRight(ca.URL, "/")
+			ca.Registry = strings.TrimSpace(ca.Registry)
+			ca.RepoPrefix = strings.Trim(ca.RepoPrefix, "/")
+			if ca.IAM != nil {
+				ca.IAM.AuthURL = strings.TrimRight(ca.IAM.AuthURL, "/")
+			}
+		}
 	}
 	if c.Log.Level == "" {
 		c.Log.Level = "info"
@@ -340,6 +385,67 @@ func (c *Config) Validate() error {
 		}
 		if r.PageSize < 1 || r.PageSize > 10000 {
 			add("%s.pageSize: must be in 1..10000", p)
+		}
+		if ca := r.ContainerAPI; ca != nil {
+			cp := p + ".containerAPI"
+			if ca.URL == "" {
+				add("%s.url: is required", cp)
+			} else if u, err := url.Parse(ca.URL); err != nil {
+				add("%s.url: %v", cp, err)
+			} else if u.Scheme != "http" && u.Scheme != "https" {
+				add("%s.url: scheme must be http or https", cp)
+			} else if u.Host == "" {
+				add("%s.url: host is required", cp)
+			} else if u.User != nil {
+				add("%s.url: credentials in URL are not allowed", cp)
+			} else if u.RawQuery != "" || u.Fragment != "" {
+				add("%s.url: query and fragment are not allowed", cp)
+			}
+			if ca.Registry == "" {
+				add("%s.registry: is required", cp)
+			}
+			n := 0
+			for _, set := range []bool{ca.IAM != nil, ca.Token != "", ca.TokenFile != ""} {
+				if set {
+					n++
+				}
+			}
+			switch {
+			case n == 0:
+				add("%s: one of iam, token, tokenFile is required", cp)
+			case n > 1:
+				add("%s: iam, token and tokenFile are mutually exclusive", cp)
+			}
+			if ca.Token != "" && ca.TokenFile != "" {
+				add("%s: token and tokenFile are mutually exclusive", cp)
+			}
+			if iam := ca.IAM; iam != nil {
+				ip := cp + ".iam"
+				if iam.AuthURL == "" {
+					add("%s.authURL: is required", ip)
+				} else if u, err := url.Parse(iam.AuthURL); err != nil {
+					add("%s.authURL: %v", ip, err)
+				} else if u.Scheme != "http" && u.Scheme != "https" {
+					add("%s.authURL: scheme must be http or https", ip)
+				} else if u.Host == "" {
+					add("%s.authURL: host is required", ip)
+				}
+				if iam.Username == "" {
+					add("%s.username: is required", ip)
+				}
+				if iam.Password == "" && iam.PasswordFile == "" {
+					add("%s: one of password, passwordFile is required", ip)
+				}
+				if iam.Password != "" && iam.PasswordFile != "" {
+					add("%s: password and passwordFile are mutually exclusive", ip)
+				}
+				if iam.Domain == "" {
+					add("%s.domain: is required", ip)
+				}
+				if iam.Project == "" {
+					add("%s.project: is required", ip)
+				}
+			}
 		}
 	}
 	switch c.Log.Level {

@@ -92,6 +92,83 @@ func TestValidation(t *testing.T) {
 	}
 }
 
+func TestContainerAPI(t *testing.T) {
+	dir := t.TempDir()
+	tok := filepath.Join(dir, "iam-token")
+	write(t, tok, "tokval\n")
+	pw := filepath.Join(dir, "openstack-pass")
+	write(t, pw, "p@ss\n")
+
+	valid := `
+registries:
+- name: sel
+  url: https://cr.selcloud.ru
+  username: docker
+  passwordFile: ` + tok + `
+  containerAPI:
+    url: https://cr.selcloud.ru/api/
+    registry: my-registry
+    repoPrefix: /my-registry/
+    iam:
+      authURL: https://cloud.api.selcloud.ru/identity/v3/auth/tokens
+      username: api-user
+      passwordFile: ` + pw + `
+      domain: "123456"
+      project: default
+`
+	l, err := LoadBytes([]byte(valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := l.Config.Registries[0]
+	ca := r.ContainerAPI
+	if ca == nil {
+		t.Fatal("containerAPI not parsed")
+	}
+	if ca.URL != "https://cr.selcloud.ru/api" || ca.Registry != "my-registry" || ca.RepoPrefix != "my-registry" {
+		t.Fatalf("containerAPI: %+v", ca)
+	}
+	if ca.IAM == nil || ca.IAM.Password != "p@ss" || ca.IAM.AuthURL != "https://cloud.api.selcloud.ru/identity/v3/auth/tokens" {
+		t.Fatalf("iam: %+v", ca.IAM)
+	}
+	if !contains(l.Files, pw) {
+		t.Fatalf("passwordFile not tracked: %v", l.Files)
+	}
+
+	// статический токен из файла
+	l2, err := LoadBytes([]byte(`
+registries:
+- name: sel
+  url: https://cr.selcloud.ru
+  containerAPI: {url: https://cr.selcloud.ru/api, registry: r1, tokenFile: ` + tok + `}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l2.Config.Registries[0].ContainerAPI.Token != "tokval" {
+		t.Fatalf("tokenFile: %+v", l2.Config.Registries[0].ContainerAPI)
+	}
+
+	bad := map[string]string{
+		"no url":          "registries:\n- {name: a, url: 'http://x', containerAPI: {registry: r, token: t}}\n",
+		"no registry":     "registries:\n- {name: a, url: 'http://x', containerAPI: {url: 'http://api', token: t}}\n",
+		"no auth":         "registries:\n- {name: a, url: 'http://x', containerAPI: {url: 'http://api', registry: r}}\n",
+		"iam+token":       "registries:\n- {name: a, url: 'http://x', containerAPI: {url: 'http://api', registry: r, token: t, iam: {authURL: 'http://id', username: u, password: p, domain: d, project: pr}}}\n",
+		"token+tokenfile": "registries:\n- {name: a, url: 'http://x', containerAPI: {url: 'http://api', registry: r, token: t, tokenFile: /tmp/x}}\n",
+		"iam no project":  "registries:\n- {name: a, url: 'http://x', containerAPI: {url: 'http://api', registry: r, iam: {authURL: 'http://id', username: u, password: p, domain: d}}}\n",
+		"iam 2 pass":      "registries:\n- {name: a, url: 'http://x', containerAPI: {url: 'http://api', registry: r, iam: {authURL: 'http://id', username: u, password: p, passwordFile: /tmp/x, domain: d, project: pr}}}\n",
+		"iam bad scheme":  "registries:\n- {name: a, url: 'http://x', containerAPI: {url: 'http://api', registry: r, iam: {authURL: 'ftp://id', username: u, password: p, domain: d, project: pr}}}\n",
+		"unknown field":   "registries:\n- {name: a, url: 'http://x', containerAPI: {url: 'http://api', registry: r, token: t, extra: 1}}\n",
+	}
+	for name, in := range bad {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadBytes([]byte(in)); err == nil {
+				t.Fatalf("expected error:\n%s", in)
+			}
+		})
+	}
+}
+
 func TestByteSize(t *testing.T) {
 	for in, want := range map[string]ByteSize{"1024": 1024, "1KiB": 1024, "10MiB": 10 << 20, "2GiB": 2 << 30, "1GB": 1e9, "5 MiB": 5 << 20} {
 		got, err := ParseByteSize(in)

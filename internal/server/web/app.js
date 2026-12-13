@@ -704,6 +704,7 @@
     const v = state.view;
     if (k === "repo") {
       const repo = target.dataset.repo;
+      const gc = currentReg()?.containerAPI && !ro;
       return [repo, [
         { label: state.expanded.has(repo) ? t("menu.collapse") : t("menu.showTags"), hint: "Enter", action: () => toggleRepo(repo) },
         { label: t("menu.refreshTags"), action: () => { state.expanded.add(repo); loadTags(repo, true); renderTree(); } },
@@ -712,6 +713,7 @@
         { label: t("menu.importHere"), disabled: ro || !pullEnabled, action: () => openPull(repo) },
         { label: t("menu.copyName"), action: () => copy(repo) },
         { label: t("menu.copyPullAddr"), action: () => copy(`${currentReg()?.pullHost}/${repo}`) },
+        ...(gc ? ["-", { label: t("menu.gc"), action: openGC }] : []),
       ]];
     }
     if (k === "tag") {
@@ -811,7 +813,8 @@
   });
   document.addEventListener("keydown", (e) => {
     const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName) ||
-      $("#upload-dialog").open || $("#pull-dialog").open || $("#copy-dialog").open || $("#delete-dialog").open;
+      $("#upload-dialog").open || $("#pull-dialog").open || $("#copy-dialog").open || $("#delete-dialog").open ||
+      $("#gc-dialog").open;
     if (typing) { if (e.key === "Escape" && document.activeElement === $("#filter")) $("#filter").blur(); return; }
     if (e.key === "/") { e.preventDefault(); $("#filter").focus(); }
     else if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -1134,6 +1137,49 @@
     } catch (err) {
       $("#del-submit").disabled = false;
       toast(t("toast.deleteFailed", { msg: err.message }), "err");
+    }
+  });
+
+  // ---------------------------------------------------------------- сборка мусора (Container API)
+
+  const gcDlg = $("#gc-dialog");
+
+  // openGC открывает диалог запуска GC; доступна только для реестров с containerAPI.
+  function openGC() {
+    if (currentReg()?.readOnly) { toast(t("toast.readOnly"), "err"); return; }
+    $("#gc-untagged").checked = false;
+    $("#gc-submit").disabled = false;
+    gcDlg.showModal();
+    $("#gc-untagged").focus();
+  }
+  $("#gc-cancel").addEventListener("click", () => gcDlg.close());
+
+  // gcPost — POST с JSON-телом (apiMutate передаёт только query-параметры).
+  async function gcPost(path, body) {
+    const res = await fetch(regPath(path), {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json", "X-Regpanel-Request": "1" },
+      credentials: "same-origin",
+      body: JSON.stringify(body),
+    });
+    let data = null;
+    try { data = await res.json(); } catch { /* не JSON */ }
+    if (!res.ok) throw new Error((data && data.error) || `${res.status} ${res.statusText}`);
+    return data;
+  }
+
+  gcDlg.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const deleteUntagged = $("#gc-untagged").checked;
+    $("#gc-submit").disabled = true;
+    try {
+      const res = await gcPost("gc", { deleteUntagged });
+      gcDlg.close();
+      toast(t("toast.gcStarted", { untagged: res.deleteUntagged ? t("gc.untaggedText") : "" }), "ok");
+    } catch (err) {
+      $("#gc-submit").disabled = false;
+      const busy = /already/i.test(err.message);
+      toast(t(busy ? "toast.gcBusy" : "toast.gcFailed", { msg: err.message }), "err");
     }
   });
 

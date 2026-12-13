@@ -44,6 +44,9 @@ type Options struct {
 	// HostGuard — ограничение адресов внешнего источника (защита от SSRF).
 	// Проверяется при установке каждого соединения (в т.ч. bearer-realm).
 	HostGuard *HostGuard
+	// ContainerAPI — провайдерский API каталога, тегов и удаления (напр. Selectel).
+	// nil — все операции идут через Docker Registry API v2.
+	ContainerAPI *ContainerAPIOptions
 }
 
 // Client — клиент одного реестра. Безопасен для конкурентного использования.
@@ -56,6 +59,8 @@ type Client struct {
 	// чтобы большие слои не обрывались.
 	stream *http.Client
 	auth   *authenticator
+	// catalog — провайдерский backend для каталога/тегов/удаления (nil — чистый v2).
+	catalog catalogBackend
 }
 
 // Максимальный размер манифеста (как в distribution).
@@ -121,6 +126,13 @@ func New(o Options) (*Client, error) {
 		stream: &http.Client{Transport: rt, CheckRedirect: checkRedirect},
 		auth:   newAuthenticator(o.Username, o.Password, o.Token),
 	}
+	if o.ContainerAPI != nil {
+		ca, err := newContainerAPI(*o.ContainerAPI, c.hc, o.UserAgent)
+		if err != nil {
+			return nil, fmt.Errorf("registry %s: %w", o.Name, err)
+		}
+		c.catalog = ca
+	}
 	return c, nil
 }
 
@@ -170,6 +182,9 @@ func (c *Client) PullHost() string { return c.opts.PullHost }
 // ReadOnly — запрещена ли запись.
 func (c *Client) ReadOnly() bool { return c.opts.ReadOnly }
 
+// HasContainerAPI — настроен ли провайдерский Container API для этого реестра.
+func (c *Client) HasContainerAPI() bool { return c.catalog != nil }
+
 func (c *Client) endpoint(path string, q url.Values) string {
 	u := *c.base
 	u.Path = strings.TrimRight(c.base.Path, "/") + path
@@ -185,14 +200,14 @@ type bodyFunc func() io.Reader
 
 // do выполняет запрос с аутентификацией и одной повторной попыткой после 401.
 func (c *Client) do(ctx context.Context, hc *http.Client, method, rawURL, scope string, hdr http.Header, body bodyFunc, size int64) (*http.Response, error) {
-	build := func() (*http.Request, error) {
+	build := func() (*http.Request, bool, error) {
 		var r io.Reader
 		if body != nil {
 			r = body()
 		}
 		req, err := http.NewRequestWithContext(ctx, method, rawURL, r)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if body != nil && size >= 0 {
 			req.ContentLength = size
@@ -204,10 +219,9 @@ func (c *Client) do(ctx context.Context, hc *http.Client, method, rawURL, scope 
 			req.Header[k] = v
 		}
 		req.Header.Set("User-Agent", c.opts.UserAgent)
-		c.auth.apply(req, scope)
-		return req, nil
+		return req, c.auth.apply(req, scope), nil
 	}
-	req, err := build()
+	req, authSent, err := build()
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +232,10 @@ func (c *Client) do(ctx context.Context, hc *http.Client, method, rawURL, scope 
 	if resp.StatusCode != http.StatusUnauthorized {
 		return resp, nil
 	}
-	retry, aerr := c.auth.handleChallenge(ctx, c.hc, resp, scope)
+	// Признак отправки учётных данных берётся из того запроса, который получил
+	// 401, а не из текущей схемы аутентификатора: параллельный запрос мог уже
+	// сменить схему, и тогда повтор без кредов дал бы ложный отказ.
+	retry, aerr := c.auth.handleChallenge(ctx, c.hc, resp, scope, authSent)
 	if aerr != nil {
 		drain(resp)
 		return nil, aerr
@@ -227,7 +244,7 @@ func (c *Client) do(ctx context.Context, hc *http.Client, method, rawURL, scope 
 		return resp, nil
 	}
 	drain(resp)
-	if req, err = build(); err != nil {
+	if req, _, err = build(); err != nil {
 		return nil, err
 	}
 	return hc.Do(req)
@@ -238,8 +255,12 @@ func drain(resp *http.Response) {
 	resp.Body.Close()
 }
 
-// Ping проверяет доступность API v2 и учётные данные.
+// Ping проверяет доступность API v2 и учётные данные. При настроенном
+// Container API проверяется провайдерский путь (см. docs/usage.md).
 func (c *Client) Ping(ctx context.Context) error {
+	if c.catalog != nil {
+		return c.catalog.Ping(ctx)
+	}
 	resp, err := c.do(ctx, c.hc, http.MethodGet, c.endpoint("/v2/", nil), "", nil, nil, -1)
 	if err != nil {
 		return err
@@ -253,6 +274,9 @@ func (c *Client) Ping(ctx context.Context) error {
 
 // Catalog возвращает список репозиториев (с пагинацией).
 func (c *Client) Catalog(ctx context.Context) ([]string, error) {
+	if c.catalog != nil {
+		return c.catalog.Catalog(ctx)
+	}
 	var out struct {
 		Repositories []string `json:"repositories"`
 	}
@@ -272,6 +296,9 @@ func (c *Client) Catalog(ctx context.Context) ([]string, error) {
 func (c *Client) Tags(ctx context.Context, repo string) ([]string, error) {
 	if err := ValidateRepository(repo); err != nil {
 		return nil, err
+	}
+	if c.catalog != nil {
+		return c.catalog.Tags(ctx, repo)
 	}
 	var out struct {
 		Tags []string `json:"tags"`
@@ -556,6 +583,9 @@ func (c *Client) DeleteManifest(ctx context.Context, repo, ref string) error {
 	if err := ValidateReference(ref); err != nil {
 		return err
 	}
+	if c.catalog != nil {
+		return c.catalog.DeleteManifest(ctx, repo, ref)
+	}
 	resp, err := c.do(ctx, c.hc, http.MethodDelete, c.endpoint("/v2/"+repo+"/manifests/"+ref, nil), scopeDelete(repo), nil, nil, -1)
 	if err != nil {
 		return err
@@ -580,6 +610,10 @@ func (c *Client) DeleteTag(ctx context.Context, repo, tag string) (string, error
 	if c.opts.ReadOnly {
 		return "", ErrReadOnly
 	}
+	if c.catalog != nil {
+		// Провайдер удаляет тег напрямую; digest — из последнего списка образов (может быть пуст).
+		return c.catalog.DeleteTag(ctx, repo, tag)
+	}
 	d, err := c.HeadManifest(ctx, repo, tag)
 	if err != nil {
 		return "", err
@@ -588,6 +622,33 @@ func (c *Client) DeleteTag(ctx context.Context, repo, tag string) (string, error
 		return "", fmt.Errorf("registry did not return Docker-Content-Digest for %s:%s", repo, tag)
 	}
 	return d.Digest, c.DeleteManifest(ctx, repo, d.Digest)
+}
+
+// Cleanup пакетно удаляет ссылки (теги/digest) репозитория через провайдерский
+// Container API. Требует настроенного containerAPI.
+func (c *Client) Cleanup(ctx context.Context, repo string, refs []string) (CleanupResult, error) {
+	if c.opts.ReadOnly {
+		return CleanupResult{}, ErrReadOnly
+	}
+	if err := ValidateRepository(repo); err != nil {
+		return CleanupResult{}, err
+	}
+	if c.catalog == nil {
+		return CleanupResult{}, ErrContainerAPIUnsupported
+	}
+	return c.catalog.Cleanup(ctx, repo, refs)
+}
+
+// GarbageCollect запускает сборку мусора реестра через провайдерский Container
+// API (асинхронно). Требует настроенного containerAPI.
+func (c *Client) GarbageCollect(ctx context.Context, deleteUntagged bool) (GarbageCollectionResult, error) {
+	if c.opts.ReadOnly {
+		return GarbageCollectionResult{}, ErrReadOnly
+	}
+	if c.catalog == nil {
+		return GarbageCollectionResult{}, ErrContainerAPIUnsupported
+	}
+	return c.catalog.GarbageCollect(ctx, deleteUntagged)
 }
 
 // PutManifest загружает манифест под тегом или digest; возвращает digest.

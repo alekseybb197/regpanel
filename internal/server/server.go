@@ -78,11 +78,23 @@ func BuildRegistries(cfg *config.Config, userAgent string) (map[string]*registry
 	m := make(map[string]*registry.Client, len(cfg.Registries))
 	order := make([]string, 0, len(cfg.Registries))
 	for _, r := range cfg.Registries {
-		c, err := registry.New(registry.Options{
+		o := registry.Options{
 			Name: r.Name, URL: r.URL, Username: r.Username, Password: r.Password, Token: r.Token,
 			Insecure: r.Insecure, CAFile: r.CAFile, PullHost: r.PullHost, Timeout: r.Timeout,
 			PageSize: r.PageSize, ReadOnly: r.ReadOnly, UserAgent: userAgent,
-		})
+		}
+		if ca := r.ContainerAPI; ca != nil {
+			o.ContainerAPI = &registry.ContainerAPIOptions{
+				URL: ca.URL, Registry: ca.Registry, RepoPrefix: ca.RepoPrefix, Token: ca.Token,
+			}
+			if iam := ca.IAM; iam != nil {
+				o.ContainerAPI.IAM = &registry.IAMOptions{
+					AuthURL: iam.AuthURL, Username: iam.Username, Password: iam.Password,
+					Domain: iam.Domain, Project: iam.Project,
+				}
+			}
+		}
+		c, err := registry.New(o)
 		if err != nil {
 			return nil, nil, err
 		}

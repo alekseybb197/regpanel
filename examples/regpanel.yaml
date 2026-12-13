@@ -54,6 +54,24 @@ registries:
   #   password: ${HARBOR_ROBOT_TOKEN}
   #   readOnly: true
 
+  # Реестр с провайдерским Container API (пример — Selectel Container Registry,
+  # где /v2/_catalog не реализован). Просмотр (каталог, теги, ping), удаление и
+  # сборка мусора идут через containerAPI; манифесты и блобы — через v2 по url.
+  # - name: container_api
+  #   url: https://cr.selcloud.ru             # энтрипоинт Docker API (манифесты, блобы)
+  #   username: ${SEL_REGISTRY_USER}          # учётки Docker API — для манифестов/блобов
+  #   passwordFile: /run/secrets/registry-password
+  #   containerAPI:
+  #     url: https://cr.selcloud.ru/api       # база Container API
+  #     registry: my-registry                 # имя или id реестра у провайдера
+  #     repoPrefix: my-registry               # репозитории Docker API: my-registry/<image>
+  #     iam:                                  # или token/tokenFile — готовый X-Auth-Token
+  #       authURL: https://cloud.api.selcloud.ru/identity/v3/auth/tokens
+  #       username: ${SEL_API_USER}           # сервисный пользователь
+  #       passwordFile: /run/secrets/iam-password
+  #       domain: my-domain                   # имя аккаунта
+  #       project: my-project                 # имя проекта в аккаунте
+
 log:
   level: info                   # debug | info | warn | error
   format: text                  # text | json

@@ -12,6 +12,13 @@ import (
 // ErrReadOnly — запись в реестр запрещена конфигурацией.
 var ErrReadOnly = errors.New("registry is read-only")
 
+// ErrContainerAPIUnsupported — операция требует провайдерский Container API,
+// который не настроен для этого реестра.
+var ErrContainerAPIUnsupported = errors.New("registry has no containerAPI configured")
+
+// ErrGCInProgress — сборка мусора уже выполняется (409 от провайдера).
+var ErrGCInProgress = errors.New("garbage collection is already in progress")
+
 // ErrorDetail — элемент ответа об ошибке по спецификации distribution.
 type ErrorDetail struct {
 	Code    string `json:"code"`

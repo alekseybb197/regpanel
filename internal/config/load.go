@@ -169,6 +169,18 @@ func Finalize(cfg *Config, sources []string) (*Loaded, error) {
 				return nil, err
 			}
 		}
+		if ca := r.ContainerAPI; ca != nil {
+			if ca.TokenFile != "" {
+				if ca.Token, err = readSecret(ca.TokenFile, "registries["+r.Name+"].containerAPI.tokenFile"); err != nil {
+					return nil, err
+				}
+			}
+			if ca.IAM != nil && ca.IAM.PasswordFile != "" {
+				if ca.IAM.Password, err = readSecret(ca.IAM.PasswordFile, "registries["+r.Name+"].containerAPI.iam.passwordFile"); err != nil {
+					return nil, err
+				}
+			}
+		}
 		if r.CAFile != "" {
 			l.Files = append(l.Files, r.CAFile)
 			l.hashes[r.CAFile] = fileHash(r.CAFile)

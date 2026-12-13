@@ -121,6 +121,18 @@
     </form>
   </dialog>
 
+  <dialog id="gc-dialog" class="dialog">
+    <form id="gc-form" method="dialog">
+      <h2 data-i18n="gc.dialog.title">Garbage collection</h2>
+      <p class="muted small" data-i18n="gc.dialog.hint">The provider starts cleaning up unreferenced manifests asynchronously; the panel only triggers the run and reports its status.</p>
+      <label class="check"><input id="gc-untagged" type="checkbox"> <span data-i18n="gc.untagged">also delete untagged manifests</span></label>
+      <div class="dialog-actions">
+        <button type="button" id="gc-cancel" class="btn" data-i18n="btn.cancel">Cancel</button>
+        <button type="submit" id="gc-submit" class="btn danger" data-i18n="gc.submit">Run GC</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="delete-dialog" class="dialog">
     <form id="delete-form" method="dialog">
       <h2 data-i18n="delete.dialog.title">Delete</h2>

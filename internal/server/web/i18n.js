@@ -99,6 +99,7 @@ window.REGPANEL_I18N = {
     "menu.deleteManifest": "Delete manifest…",
     "menu.downloadLayer": "Download layer",
     "menu.downloadConfig": "Download configuration",
+    "menu.gc": "Garbage collection…",
     // загрузка образа
     "upload.fileTooLarge": "File is larger than the limit ({size})",
     "upload.sending": "Transferring file…",
@@ -135,6 +136,16 @@ window.REGPANEL_I18N = {
     "toast.tagDeleted": "Tag deleted: {name}",
     "toast.manifestDeleted": "Manifest deleted: {name}",
     "toast.deleteFailed": "Deletion failed: {msg}",
+    // сборка мусора (Container API)
+    "gc.dialog.title": "Garbage collection",
+    "gc.dialog.hint": "The provider starts cleaning up unreferenced manifests asynchronously; " +
+      "the panel only triggers the run and reports its status.",
+    "gc.untagged": "also delete untagged manifests",
+    "gc.untaggedText": " (including untagged)",
+    "gc.submit": "Run GC",
+    "toast.gcStarted": "Garbage collection started{untagged}; monitor the status in the provider console",
+    "toast.gcFailed": "Garbage collection failed: {msg}",
+    "toast.gcBusy": "Garbage collection is already in progress",
     // инициализация
     "init.infoError": "Failed to fetch settings: {msg}",
     "user.prefix": "user: {name}",
@@ -285,6 +296,7 @@ window.REGPANEL_I18N = {
     "menu.deleteManifest": "Удалить манифест…",
     "menu.downloadLayer": "Скачать слой",
     "menu.downloadConfig": "Скачать конфигурацию",
+    "menu.gc": "Сборка мусора…",
     // загрузка образа
     "upload.fileTooLarge": "Файл больше лимита ({size})",
     "upload.sending": "Передача файла…",
@@ -321,6 +333,16 @@ window.REGPANEL_I18N = {
     "toast.tagDeleted": "Тег удалён: {name}",
     "toast.manifestDeleted": "Манифест удалён: {name}",
     "toast.deleteFailed": "Удаление не выполнено: {msg}",
+    // сборка мусора (Container API)
+    "gc.dialog.title": "Сборка мусора",
+    "gc.dialog.hint": "Провайдер запускает очистку непривязанных манифестов асинхронно; " +
+      "панель только запускает сборку и отдаёт её статус.",
+    "gc.untagged": "удалить также нетегированные манифесты",
+    "gc.untaggedText": " (включая нетегированные)",
+    "gc.submit": "Запустить",
+    "toast.gcStarted": "Сборка мусора запущена{untagged}; следите за статусом на стороне провайдера",
+    "toast.gcFailed": "Сборка мусора не запущена: {msg}",
+    "toast.gcBusy": "Сборка мусора уже выполняется",
     // инициализация
     "init.infoError": "Не удалось получить настройки: {msg}",
     "user.prefix": "пользователь: {name}",
@@ -471,6 +493,7 @@ window.REGPANEL_I18N = {
     "menu.deleteManifest": "删除 manifest…",
     "menu.downloadLayer": "下载层",
     "menu.downloadConfig": "下载配置",
+    "menu.gc": "垃圾回收…",
     // загрузка образа
     "upload.fileTooLarge": "文件超过上限（{size}）",
     "upload.sending": "正在传输文件…",
@@ -507,6 +530,15 @@ window.REGPANEL_I18N = {
     "toast.tagDeleted": "标签已删除：{name}",
     "toast.manifestDeleted": "manifest 已删除：{name}",
     "toast.deleteFailed": "删除失败：{msg}",
+    // сборка мусора (Container API)
+    "gc.dialog.title": "垃圾回收",
+    "gc.dialog.hint": "提供商异步启动对未被引用 manifest 的清理；面板仅触发执行并回报其状态。",
+    "gc.untagged": "同时删除无标签的 manifest",
+    "gc.untaggedText": "（含无标签）",
+    "gc.submit": "运行回收",
+    "toast.gcStarted": "垃圾回收已启动{untagged}；请在提供商端关注状态",
+    "toast.gcFailed": "垃圾回收启动失败：{msg}",
+    "toast.gcBusy": "垃圾回收正在进行中",
     // инициализация
     "init.infoError": "无法获取配置：{msg}",
     "user.prefix": "用户：{name}",

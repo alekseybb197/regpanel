@@ -355,6 +355,164 @@ func TestDeleteDisabledHelpfulMessage(t *testing.T) {
 	}
 }
 
+// TestContainerAPI проверяет cleanup/gc через провайдерский Container API, флаг
+// containerAPI в /api/info и маппинг ошибок (400 без backend, 403 readOnly, 409 GC-busy).
+func TestContainerAPI(t *testing.T) {
+	fc := registrytest.NewContainer()
+	defer fc.Close()
+	fc.Seed(map[string][]registrytest.CTag{
+		"team/app": {{Tag: "v1", Digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111"}, {Tag: "v2", Digest: "sha256:2222222222222222222222222222222222222222222222222222222222222222"}},
+	})
+	fc.CleanupFails["ghost"] = true
+	l := loadCfg(t, fmt.Sprintf(`registries:
+- name: sel
+  url: 'http://cr.invalid'
+  containerAPI:
+    url: '%s'
+    registry: test-registry
+    iam:
+      authURL: '%s'
+      username: api-user
+      password: pw
+      domain: d
+      project: p
+- name: ro
+  url: 'http://cr.invalid'
+  readOnly: true
+  containerAPI:
+    url: '%s'
+    registry: test-registry
+    token: '%s'
+- name: plain
+  url: 'http://cr.invalid'
+`, fc.URL(), fc.IdentityURL(), fc.URL(), fc.Token))
+	srv, err := New(l, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	post := func(reg, path, body string, headers map[string]string) (*http.Response, []byte) {
+		var rd io.Reader
+		if body != "" {
+			rd = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/registries/"+reg+path, rd)
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp, b
+	}
+	csrf := map[string]string{csrfHeader: "1"}
+
+	get := func(path string) (*http.Response, []byte) {
+		resp, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp, b
+	}
+	// /api/info: флаг containerAPI только у настроенных реестров.
+	_, b := get("/api/info")
+	var info struct {
+		Registries []registryInfo `json:"registries"`
+	}
+	if err := json.Unmarshal(b, &info); err != nil {
+		t.Fatal(err)
+	}
+	wantCA := map[string]bool{"sel": true, "ro": true, "plain": false}
+	if len(info.Registries) != 3 {
+		t.Fatalf("registries: %s", b)
+	}
+	for _, r := range info.Registries {
+		if r.ContainerAPI != wantCA[r.Name] {
+			t.Fatalf("info %s: containerAPI=%v, want %v", r.Name, r.ContainerAPI, wantCA[r.Name])
+		}
+	}
+
+	// Cleanup: успех + частичные ошибки провайдера.
+	r, b := post("sel", "/cleanup", `{"repo":"team/app","references":["v1","ghost","v1"]}`, csrf)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("cleanup: %d %s", r.StatusCode, b)
+	}
+	var cres struct {
+		Repository string   `json:"repository"`
+		Deleted    []string `json:"deleted"`
+		Failed     []struct {
+			Reference string `json:"reference"`
+			Error     string `json:"error"`
+		} `json:"failed"`
+	}
+	if err := json.Unmarshal(b, &cres); err != nil {
+		t.Fatal(err)
+	}
+	if cres.Repository != "team/app" || len(cres.Deleted) != 1 || cres.Deleted[0] != "v1" || len(cres.Failed) != 1 || cres.Failed[0].Reference != "ghost" {
+		t.Fatalf("cleanup result: %s", b)
+	}
+	if got := fc.Repos()["team/app"]; len(got) != 1 || got[0].Tag != "v2" {
+		t.Fatalf("repos after cleanup: %+v", got)
+	}
+	// Ошибки запроса cleanup: битое тело, пустые refs, отсутствует repo, нет backend, readOnly, без CSRF.
+	if r, _ := post("sel", "/cleanup", `{bad`, csrf); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad json must be 400, got %d", r.StatusCode)
+	}
+	if r, _ := post("sel", "/cleanup", `{"repo":"team/app"}`, csrf); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty refs must be 400, got %d", r.StatusCode)
+	}
+	if r, _ := post("sel", "/cleanup", `{"references":["v1"]}`, csrf); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("missing repo must be 400, got %d", r.StatusCode)
+	}
+	if r, b := post("plain", "/cleanup", `{"repo":"team/app","references":["v1"]}`, csrf); r.StatusCode != http.StatusBadRequest || !bytes.Contains(b, []byte("containerAPI")) {
+		t.Fatalf("no backend must be 400 with hint, got %d %s", r.StatusCode, b)
+	}
+	if r, _ := post("ro", "/cleanup", `{"repo":"team/app","references":["v1"]}`, csrf); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("read-only cleanup must be 403, got %d", r.StatusCode)
+	}
+	if r, _ := post("sel", "/cleanup", `{"repo":"team/app","references":["v2"]}`, nil); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("missing CSRF must be 403, got %d", r.StatusCode)
+	}
+
+	// GC: пустое тело — успех; 409 провайдера → 409 наружу; readOnly → 403; без backend → 400.
+	r, b = post("sel", "/gc", "", csrf)
+	if r.StatusCode != http.StatusOK || !bytes.Contains(b, []byte(`"started":true`)) {
+		t.Fatalf("gc: %d %s", r.StatusCode, b)
+	}
+	if len(fc.GCCalls) != 1 || fc.GCCalls[0] != "false" {
+		t.Fatalf("gc calls: %v", fc.GCCalls)
+	}
+	if r, b := post("sel", "/gc", `{"deleteUntagged":true}`, csrf); r.StatusCode != http.StatusOK || !bytes.Contains(b, []byte(`"deleteUntagged":true`)) {
+		t.Fatalf("gc untagged: %d %s", r.StatusCode, b)
+	}
+	if len(fc.GCCalls) != 2 || fc.GCCalls[1] != "true" {
+		t.Fatalf("gc calls: %v", fc.GCCalls)
+	}
+	fc.GCConflict = true
+	if r, b := post("sel", "/gc", "", csrf); r.StatusCode != http.StatusConflict || !strings.Contains(string(b), "already") {
+		t.Fatalf("gc busy must be 409, got %d %s", r.StatusCode, b)
+	}
+	fc.GCConflict = false
+	if r, _ := post("ro", "/gc", "", csrf); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("read-only gc must be 403, got %d", r.StatusCode)
+	}
+	if r, _ := post("plain", "/gc", "", csrf); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("gc without backend must be 400, got %d", r.StatusCode)
+	}
+
+	// Регрессия: просмотр sel идёт через Container API (каталог с префиксом имени реестра).
+	if r, b := get("/api/registries/sel/repositories"); r.StatusCode != http.StatusOK || !bytes.Contains(b, []byte("team/app")) {
+		t.Fatalf("catalog via containerAPI: %d %s", r.StatusCode, b)
+	}
+}
+
 func TestBasicAuthAndLimiter(t *testing.T) {
 	hash, err := config.HashPassword("hashed-pw", 100_000)
 	if err != nil {
