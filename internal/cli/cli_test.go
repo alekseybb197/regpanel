@@ -308,6 +308,61 @@ func TestCLIConfigFileAndMisc(t *testing.T) {
 	}
 }
 
+func TestCLIMCPStdio(t *testing.T) {
+	fr := registrytest.New(registrytest.AuthNone)
+	defer fr.Close()
+	fr.SeedImage("team/app", "v1", "amd64", 1)
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "regpanel.yaml")
+	in := "registries:\n- {name: main, url: '" + fr.URL() + "'}\nmcp: {readOnly: true}\n"
+	if err := os.WriteFile(cfgPath, []byte(in), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdin := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_tags","arguments":{"repository":"team/app"}}}`,
+		`{"jsonrpc":"2.0","method":"unknown/notification"}`,
+	}, "\n") + "\n"
+	r := runCLI(t, map[string]string{"XDG_CONFIG_HOME": dir}, stdin, "-c", cfgPath, "mcp")
+	if r.code != 0 {
+		t.Fatalf("mcp exit %d: %s", r.code, r.stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(r.stdout), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("responses = %d, stdout:\n%s", len(lines), r.stdout)
+	}
+	var init struct {
+		Result struct {
+			ProtocolVersion string `json:"protocolVersion"`
+			ServerInfo      struct {
+				Name string `json:"name"`
+			} `json:"serverInfo"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &init); err != nil || init.Result.ProtocolVersion != "2025-06-18" || init.Result.ServerInfo.Name != "regpanel" {
+		t.Fatalf("initialize = %s (%v)", lines[0], err)
+	}
+	var list struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &list); err != nil || len(list.Result.Tools) != 5 {
+		t.Fatalf("tools/list = %s (%v)", lines[1], err)
+	}
+	if !strings.Contains(lines[2], `"structuredContent"`) || !strings.Contains(lines[2], `"v1"`) {
+		t.Fatalf("tools/call = %s", lines[2])
+	}
+	// В stdout нет ничего, кроме протокола (журнал ушёл в stderr).
+	if !strings.Contains(r.stderr, "mcp server started") {
+		t.Fatalf("stderr = %s", r.stderr)
+	}
+}
+
 func TestCLIGlobalFlagsAfterCommand(t *testing.T) {
 	fr := registrytest.New(registrytest.AuthNone)
 	defer fr.Close()

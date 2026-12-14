@@ -49,6 +49,7 @@ const usage = `regpanel — веб-панель и CLI для Docker Registry (D
   delete <repo:tag|repo@digest> удалить тег или манифест из реестра [-y]
   cleanup <repo> <ref>…         пакетное удаление ссылок через Container API [-y]
   gc [--untagged]               запустить сборку мусора реестра (Container API) [-y]
+  mcp                           MCP-сервер для AI-агентов (stdio; JSON-RPC по stdin/stdout)
   check-config                  проверить конфигурацию
   healthcheck [--url URL]       проверить /healthz запущенного сервиса (для Docker HEALTHCHECK)
   hash-password                 PBKDF2-хеш пароля для server.auth (пароль из stdin)
@@ -167,6 +168,8 @@ func run(ctx context.Context, args []string, e env) int {
 		err = cmdCleanup(ctx, g, cargs, e)
 	case "gc":
 		err = cmdGC(ctx, g, cargs, e)
+	case "mcp":
+		err = cmdMCP(ctx, g, cargs, e)
 	case "check-config":
 		err = cmdCheck(g, e)
 	case "healthcheck":
