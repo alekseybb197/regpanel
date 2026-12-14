@@ -186,6 +186,29 @@ regpanel -r sel gc --untagged -y               # запустить сборку
 (`GET /v1/…/repositories/{name}/tags`) — этот путь работает для любого типа
 репозитория. Для смешанных репозиториев показываются теги образов.
 
+### MCP для AI-агентов
+
+Панель умеет работать как MCP-сервер (Model Context Protocol): агент получает
+каталог и операции с реестром инструментами, а не через CLI-подпроцессы. Два
+транспорта:
+
+- **stdio** — `regpanel mcp`: агент сам запускает процесс и обменивается JSON-RPC
+  по stdin/stdout (журнал — в stderr). Подходит для [CC], Cursor и подобных.
+- **HTTP** — `POST /mcp` у уже запущенной панели (включить `mcp.enabled: true`);
+  stateless, один JSON-ответ на запрос, `202 Accepted` на уведомление.
+
+Настройка агента и таблица инструментов — `docs/mcp.md`. Ключевые ограничения:
+`mcp.readOnly` (по умолчанию `true`) оставляет только чтение; `mcp.tools` и
+`mcp.registries` — белые списки; двухэтапное подтверждение мутирующих операций
+(`confirm_digest`); секреты реестров и токены агентам не возвращаются; данные
+реестра помечаются как недоверенный контент (защита от prompt injection).
+
+```bash
+regpanel -c /etc/regpanel.yaml mcp          # stdio-сервер для агента
+curl -fsS -H 'Authorization: Bearer $MCP_TOKEN' -H 'Content-Type: application/json' \
+     -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' http://127.0.0.1:8080/mcp
+```
+
 ## HTTP API
 
 Все ответы — JSON (`{"error": "..."}` при ошибке), кроме выгрузок. При включённой
@@ -219,6 +242,7 @@ regpanel -r sel gc --untagged -y               # запустить сборку
 | `DELETE /api/registries/{reg}/manifest` | `repo`, `ref` (digest) | `{"repository","reference"}` |
 | `POST /api/registries/{reg}/cleanup` | JSON-тело: `repo`, `references` (теги/digest, 1…1000) | `{"repository","deleted":[...],"failed":[{"reference","error"}]}`; только для реестров с `containerAPI` |
 | `POST /api/registries/{reg}/gc` | JSON-тело: [`deleteUntagged`] (можно пустое тело) | `{"started":true,"deleteUntagged":bool}`; `409` — сборка уже выполняется; только для реестров с `containerAPI` |
+| `POST /mcp` | JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`, `ping`); `Authorization: Bearer` или Basic панели | JSON-RPC-ответ либо `202` на уведомление; CSRF-заголовок не нужен; вне `/api` |
 
 Коды: `400` — неверные параметры/архив, `401` — нет доступа к панели, `403` — CSRF или
 реестр `readOnly`, `404` — нет реестра/репозитория/тега, `405` — реестр не разрешает

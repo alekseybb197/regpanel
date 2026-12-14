@@ -6,6 +6,25 @@
 
 ### Добавлено
 
+- MCP-сервер (Model Context Protocol) для AI-агентов поверх `registry.Client`
+  (без CLI-подпроцессов и самообращений по HTTP): один прикладной слой и два
+  транспорта — stdio (`regpanel mcp`; агент запускает процесс сам) и stateless
+  `POST /mcp` у работающей панели. JSON-RPC 2.0 реализован вручную на стандартной
+  библиотеке (fuzz на разбор), внешних зависимостей нет. Инструменты: чтение —
+  `list_registries`, `list_repositories`, `list_tags`, `inspect_image`,
+  `get_manifest`; запись — `copy_image`, `pull_external`, `delete_tag`,
+  `delete_manifest` с двухэтапным подтверждением (`confirm_digest`/`confirm_source`
+  сверяется с фактическим digest). Конфигурация — блок `mcp: {enabled, readOnly,
+  tools, registries, auth.tokens[]}`: `readOnly` по умолчанию `true`, белые списки
+  инструментов и реестров, PBKDF2-хеши Bearer-токенов агентов (секреты в журнал и
+  вывод не попадают). Безопасность HTTP-эндпоинта: Bearer или Basic панели,
+  проверка `Origin`/`Host` (DNS rebinding), только `POST`, собственный лимитер
+  неудачных попыток; `/mcp` вынесен из CSRF панели. Данные реестра санитизируются и
+  помечаются как недоверенный контент (защита от prompt injection). Изменения
+  `mcp.*` применяются на лету (stdio шлёт `notifications/tools/list_changed`).
+  Документация — `docs/mcp.md`, параметры — `docs/configuration.md`, API —
+  `docs/usage.md`.
+
 - Поддержка провайдерского Container API для реестров, где Docker Registry API v2
   не отдаёт каталог (напр. Selectel Container Registry): просмотр (каталог, теги,
   проверка подключения), удаление тегов/манифестов, пакетная очистка и сборка

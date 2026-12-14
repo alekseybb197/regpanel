@@ -84,3 +84,16 @@ ui:
 watch:
   enabled: true                 # перечитывать файлы при изменении
   interval: 2s
+
+# MCP-сервер для AI-агентов (подробности — docs/mcp.md). Команда `regpanel mcp`
+# (stdio) работает и без этого блока; здесь настраивается HTTP-эндпоинт POST /mcp.
+# mcp:
+#   enabled: false              # включить POST /mcp у запущенной панели
+#   readOnly: true              # только инструменты чтения (мутирующие скрыты)
+#   tools: []                   # белый список инструментов; пусто — все доступные
+#   registries: []              # белый список реестров для агента; пусто — все
+#   auth:
+#     tokens: []                # Bearer-токены агентов
+#     # - name: claude-code
+#     #   tokenHash: "pbkdf2-sha256$600000$..."   # regpanel hash-password
+#   # Без tokens и Basic панели эндпоинт доступен анонимно только на loopback.
