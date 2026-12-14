@@ -66,22 +66,27 @@ func TestUILanguage(t *testing.T) {
 
 func TestValidation(t *testing.T) {
 	cases := map[string]string{
-		"bad listen":      "server: {listen: nope}\n",
-		"cert w/o key":    "server:\n  tls: {enabled: true, certFile: a.pem}\n",
-		"auth no users":   "server:\n  auth:\n    basic: {enabled: true}\n",
-		"two passwords":   "server:\n  auth:\n    basic:\n      enabled: true\n      users:\n      - {username: a, password: x, passwordHash: y}\n",
-		"bad hash":        "server:\n  auth:\n    basic:\n      users:\n      - {username: a, passwordHash: 'md5$x'}\n",
-		"dup registry":    "registries:\n- {name: a, url: 'http://x'}\n- {name: a, url: 'http://y'}\n",
-		"bad scheme":      "registries:\n- {name: a, url: 'ftp://x'}\n",
-		"creds in url":    "registries:\n- {name: a, url: 'http://u:p@x'}\n",
-		"bad name":        "registries:\n- {name: 'a b', url: 'http://x'}\n",
-		"token+user":      "registries:\n- {name: a, url: 'http://x', token: t, username: u}\n",
-		"unknown field":   "server: {lisen: ':80'}\n",
-		"bad level":       "log: {level: trace}\n",
-		"bad theme":       "ui: {theme: neon}\n",
-		"bad language":    "ui: {language: de}\n",
-		"bad size":        "server: {maxUploadSize: 10XB}\n",
-		"watch too often": "watch: {interval: 10ms}\n",
+		"bad listen":         "server: {listen: nope}\n",
+		"cert w/o key":       "server:\n  tls: {enabled: true, certFile: a.pem}\n",
+		"auth no users":      "server:\n  auth:\n    basic: {enabled: true}\n",
+		"two passwords":      "server:\n  auth:\n    basic:\n      enabled: true\n      users:\n      - {username: a, password: x, passwordHash: y}\n",
+		"bad hash":           "server:\n  auth:\n    basic:\n      users:\n      - {username: a, passwordHash: 'md5$x'}\n",
+		"dup registry":       "registries:\n- {name: a, url: 'http://x'}\n- {name: a, url: 'http://y'}\n",
+		"bad scheme":         "registries:\n- {name: a, url: 'ftp://x'}\n",
+		"creds in url":       "registries:\n- {name: a, url: 'http://u:p@x'}\n",
+		"bad name":           "registries:\n- {name: 'a b', url: 'http://x'}\n",
+		"token+user":         "registries:\n- {name: a, url: 'http://x', token: t, username: u}\n",
+		"unknown field":      "server: {lisen: ':80'}\n",
+		"bad level":          "log: {level: trace}\n",
+		"bad theme":          "ui: {theme: neon}\n",
+		"bad language":       "ui: {language: de}\n",
+		"bad size":           "server: {maxUploadSize: 10XB}\n",
+		"watch too often":    "watch: {interval: 10ms}\n",
+		"mcp bad tool":       "mcp: {tools: [rm_rf]}\n",
+		"mcp dup tool":       "mcp: {tools: [list_tags, list_tags]}\n",
+		"mcp unknown reg":    "mcp: {registries: [nope]}\n",
+		"mcp dup reg":        "registries:\n- {name: a, url: 'http://x'}\nmcp: {registries: [a, a]}\n",
+		"mcp token bad hash": "mcp:\n  auth:\n    tokens:\n    - {name: a, tokenHash: 'nope'}\n",
 	}
 	for name, in := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -89,6 +94,49 @@ func TestValidation(t *testing.T) {
 				t.Fatalf("expected error for:\n%s", in)
 			}
 		})
+	}
+}
+
+func TestMCPConfig(t *testing.T) {
+	hash, err := HashPassword("s3cret", 100_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := `
+registries:
+- {name: a, url: 'http://x'}
+- {name: b, url: 'http://y'}
+mcp:
+  enabled: true
+  readOnly: false
+  tools: [list_tags, delete_tag]
+  registries: [b]
+  auth:
+    tokens:
+    - name: agent
+      tokenHash: ` + hash + `
+`
+	l, err := LoadBytes([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := l.Config.MCP
+	if !m.Enabled || m.IsReadOnly() {
+		t.Fatalf("mcp flags: %+v", m)
+	}
+	if len(m.Tools) != 2 || len(m.Registries) != 1 || m.Registries[0] != "b" {
+		t.Fatalf("mcp lists: %+v", m)
+	}
+	if len(m.Auth.Tokens) != 1 || m.Auth.Tokens[0].Name != "agent" {
+		t.Fatalf("mcp tokens: %+v", m.Auth)
+	}
+	// readOnly по умолчанию включён, если не задан явно.
+	def, err := LoadBytes([]byte("mcp: {enabled: true}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !def.Config.MCP.IsReadOnly() {
+		t.Fatal("mcp.readOnly must default to true")
 	}
 }
 
