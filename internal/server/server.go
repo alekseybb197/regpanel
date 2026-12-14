@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/alekseybb197/regpanel/internal/config"
+	"github.com/alekseybb197/regpanel/internal/mcp"
 	"github.com/alekseybb197/regpanel/internal/registry"
 )
 
@@ -23,7 +24,8 @@ type state struct {
 	cfg        *config.Config
 	registries map[string]*registry.Client
 	order      []string
-	auth       *basicAuth // nil — аутентификация выключена
+	auth       *basicAuth       // nil — аутентификация выключена
+	mcp        *mcp.HTTPHandler // nil — MCP-эндпоинт выключен
 }
 
 // Server — веб-панель.
@@ -115,7 +117,41 @@ func (s *Server) buildState(cfg *config.Config) (*state, error) {
 			return nil, err
 		}
 	}
+	if cfg.MCP.Enabled {
+		if st.mcp, err = s.buildMCP(st); err != nil {
+			return nil, err
+		}
+	}
 	return st, nil
+}
+
+// buildMCP создаёт HTTP-обработчик MCP с провайдером, читающим актуальный
+// снимок сервера (горячая перезагрузка без пересоздания обработчика).
+func (s *Server) buildMCP(st *state) (*mcp.HTTPHandler, error) {
+	app := &mcp.App{
+		Version: s.version,
+		Logger:  s.log,
+		Provider: func() mcp.Snapshot {
+			cur := s.st.Load()
+			if cur == nil {
+				cur = st
+			}
+			return mcp.Snapshot{Config: cur.cfg, Registries: cur.registries, Order: cur.order}
+		},
+	}
+	srv := &mcp.Server{App: app}
+	var basic func(string, string) bool
+	if st.auth != nil {
+		basic = st.auth.verify
+	}
+	h, err := mcp.NewHTTPHandler(srv, st.cfg.MCP, s.log, basic, st.cfg.Server.IsLoopback())
+	if err != nil {
+		return nil, fmt.Errorf("mcp: %w", err)
+	}
+	if h.AllowAnonymous {
+		s.log.Warn("MCP endpoint is enabled without authentication on loopback; configure mcp.auth.tokens for shared use")
+	}
+	return h, nil
 }
 
 func (s *Server) applyLogLevel(cfg *config.Config) {
