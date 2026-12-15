@@ -60,6 +60,7 @@ flowchart LR
 | `internal/registry` | клиент Registry API v2, аутентификация, экспорт/импорт/копирование образов, удаление тегов и манифестов |
 | `internal/registry/registrytest` | in-memory реестр для тестов, генераторы архивов |
 | `internal/server` | HTTP-сервер, middleware, TLS, API, встроенный UI (`web/`, `go:embed`) |
+| `internal/mcp` | MCP-сервер: JSON-RPC 2.0, инструменты поверх `registry.Client`, транспорты stdio и HTTP |
 | `internal/version` | версия сборки (`-ldflags -X`) |
 
 Внешних Go-зависимостей нет — только стандартная библиотека Go 1.24
@@ -257,3 +258,26 @@ catalogBackend` (интерфейс: `Ping`, `Catalog`, `Tags`, `DeleteManifest`
 удаление ссылок, `POST …/gc` — запуск сборки мусора провайдера) и пункт контекстного
 меню репозитория «Сборка мусора…»; CLI — команды `cleanup` и `gc`. `Ping` для таких
 реестров проверяет доступность провайдера, а не Docker-учёток реестра.
+
+## MCP
+
+`internal/mcp` — реализация MCP без внешних зависимостей: ручной JSON-RPC 2.0
+(`jsonrpc.go`, fuzz на разбор), прикладной слой `App` (`app.go`: выбор реестра,
+белые списки, `readOnly`, аудит, санитизация данных реестра), набор инструментов
+(`tools.go`) и **два транспорта** над одним `Server` (`server.go`):
+
+- `stdio.go` — `regpanel mcp`: построчное чтение stdin (лимит сообщения), отдельная
+  горутина-писатель, async-уведомления `notifications/tools/list_changed`;
+- `httptransport.go` — stateless `POST /mcp`: Bearer-токены агентов (`auth.go`) или
+  Basic панели, проверка `Origin` против `Host`, собственный лимитер неудачных
+  попыток, `202` на уведомление. Эндпоинт монтируется в `server.routes()` **вне**
+  цепочки Basic-auth и CSRF панели (у агента своя аутентификация), но под security
+  headers и логированием.
+
+Инструменты вызывают `registry.Client` напрямую — без CLI-подпроцессов и
+самообращений по HTTP — поэтому наследуют всю логику реестров, включая
+`containerAPI`. Мутации двухэтапные (`confirm_digest` сверяется с фактическим
+digest), секреты в вывод не попадают, а изменения `mcp.*` применяются на лету:
+HTTP-обработчик читает снимок `state` на каждый запрос, stdio-транспорт подменяет
+`atomic.Pointer[Snapshot]` и шлёт `tools/list_changed`. Подробности —
+`docs/mcp.md`.

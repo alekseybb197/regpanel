@@ -103,6 +103,9 @@ import <img.tar> <repo:tag>   import an image
 pull <source> <repo:tag> --to <registry>  import from an external registry
 delete <repo:tag|repo@digest> delete a tag or a manifest [-y]
 copy <src-ref> <dst-repo:tag> --to <registry>  copy an image [--platform]
+mcp                           MCP server for AI agents (stdio, JSON-RPC)
+cleanup <repo> <ref>... [-y]  batch-delete tags/digests (Container API)
+gc [--untagged] [-y]          trigger registry garbage collection (Container API)
 check-config                  validate the configuration
 hash-password                 PBKDF2 password hash for server.auth
 healthcheck                   liveness check (Docker HEALTHCHECK)
@@ -130,6 +133,7 @@ printf '%s' 'S3cret!' | regpanel hash-password
 | [docs/configuration.md](docs/configuration.md) | all YAML parameters, file merging, hot-reload |
 | [docs/deployment.md](docs/deployment.md) | binary + systemd, Docker, sidecar in Compose and Kubernetes, TLS, auth |
 | [docs/usage.md](docs/usage.md) | UI, hotkeys, HTTP API |
+| [docs/mcp.md](docs/mcp.md) | MCP server for AI agents: setup, tools, security, [skill](skills/regpanel/SKILL.md) |
 | [docs/security.md](docs/security.md) | threat model and countermeasures |
 | [docs/testing.md](docs/testing.md) | unit tests, testbed, CI |
 

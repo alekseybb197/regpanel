@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -19,6 +20,65 @@ type Config struct {
 	Log        Log        `yaml:"log"`
 	UI         UI         `yaml:"ui"`
 	Watch      Watch      `yaml:"watch"`
+	MCP        MCP        `yaml:"mcp"`
+}
+
+// MCP — сервер Model Context Protocol: доступ AI-агентов к реестрам.
+type MCP struct {
+	// Enabled — открыть POST /mcp на запущенном экземпляре панели.
+	// Команда `regpanel mcp` (stdio) работает независимо от флага.
+	Enabled bool `yaml:"enabled"`
+	// ReadOnly — запретить мутирующие инструменты (по умолчанию true).
+	ReadOnly *bool `yaml:"readOnly"`
+	// Tools — белый список имён инструментов; пусто — все разрешённые.
+	Tools []string `yaml:"tools"`
+	// Registries — белый список реестров; пусто — все.
+	Registries []string `yaml:"registries"`
+	// FilesDir — каталог-песочница для инструментов import_image/export_image.
+	// Пусто — файловые инструменты недоступны агенту.
+	FilesDir string  `yaml:"filesDir"`
+	Auth     MCPAuth `yaml:"auth"`
+}
+
+// IsReadOnly сообщает, разрешены ли мутации (по умолчанию нет).
+func (m MCP) IsReadOnly() bool { return m.ReadOnly == nil || *m.ReadOnly }
+
+// MCPAuth — аутентификация HTTP-агентов.
+type MCPAuth struct {
+	// Tokens — Bearer-токены агентов. Пусто — наследуется Basic-аутентификация
+	// панели (если включена).
+	Tokens []MCPToken `yaml:"tokens"`
+}
+
+// MCPToken — именованный токен агента. Хранится только PBKDF2-хеш.
+type MCPToken struct {
+	Name      string `yaml:"name"`
+	TokenHash string `yaml:"tokenHash"`
+}
+
+// KnownMCPTools — инструменты, которые умеет MCP-сервер. Список живёт здесь,
+// чтобы конфигурация могла отвергать опечатки, а пакет mcp использовал его же.
+var KnownMCPTools = []string{
+	"list_registries",
+	"list_repositories",
+	"list_tags",
+	"inspect_image",
+	"get_manifest",
+	"copy_image",
+	"pull_external",
+	"import_image",
+	"export_image",
+	"delete_tag",
+	"delete_manifest",
+}
+
+func knownMCPTool(name string) bool {
+	for _, t := range KnownMCPTools {
+		if t == name {
+			return true
+		}
+	}
+	return false
 }
 
 // Server — параметры встроенного HTTP(S)-сервера.
@@ -487,10 +547,62 @@ func (c *Config) Validate() error {
 	if c.Watch.Interval < 200*time.Millisecond {
 		add("watch.interval: must be at least 200ms")
 	}
+	errs = append(errs, c.validateMCP(seen)...)
 	if len(errs) > 0 {
 		return fmt.Errorf("invalid configuration:\n  - %s", strings.Join(errs, "\n  - "))
 	}
 	return nil
+}
+
+// validateMCP проверяет секцию mcp. registries — уже собранные имена реестров.
+func (c *Config) validateMCP(registries map[string]bool) []string {
+	m := c.MCP
+	var errs []string
+	add := func(f string, a ...any) { errs = append(errs, fmt.Sprintf(f, a...)) }
+	if m.FilesDir != "" && !filepath.IsAbs(m.FilesDir) {
+		add("mcp.filesDir: must be an absolute path")
+	}
+	seenTools := map[string]bool{}
+	for i, t := range m.Tools {
+		if !knownMCPTool(t) {
+			add("mcp.tools[%d]: unknown tool %q", i, t)
+		}
+		if seenTools[t] {
+			add("mcp.tools[%d]: duplicate %q", i, t)
+		}
+		seenTools[t] = true
+	}
+	seenRegs := map[string]bool{}
+	for i, r := range m.Registries {
+		if r == "" {
+			add("mcp.registries[%d]: must be non-empty", i)
+			continue
+		}
+		if !registries[r] {
+			add("mcp.registries[%d]: unknown registry %q", i, r)
+		}
+		if seenRegs[r] {
+			add("mcp.registries[%d]: duplicate %q", i, r)
+		}
+		seenRegs[r] = true
+	}
+	seenTokens := map[string]bool{}
+	for i, t := range m.Auth.Tokens {
+		p := fmt.Sprintf("mcp.auth.tokens[%d]", i)
+		if t.Name == "" {
+			add("%s.name: must be non-empty", p)
+		}
+		if seenTokens[t.Name] {
+			add("%s.name: duplicate %q", p, t.Name)
+		}
+		seenTokens[t.Name] = true
+		if t.TokenHash == "" {
+			add("%s.tokenHash: is required", p)
+		} else if _, err := ParsePasswordHash(t.TokenHash); err != nil {
+			add("%s.tokenHash: %v", p, err)
+		}
+	}
+	return errs
 }
 
 // Registry возвращает реестр по имени; пустое имя — первый в списке.

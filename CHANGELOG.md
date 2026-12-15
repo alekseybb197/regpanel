@@ -4,7 +4,54 @@
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-15
+
 ### Добавлено
+
+- Skill [`skills/regpanel/`](skills/regpanel/SKILL.md) для работы с реестром через
+  MCP-сервер: назначение, таблица всех инструментов, правила выбора реестра, работы
+  с тегами и digest, ограничения `readOnly`, двухэтапное подтверждение
+  destructive-операций, файловая песочница `mcp.filesDir` и правило о
+  недоверенном контенте. Готовые пошаговые workflows: `promote-image`
+  (продвижение/копирование образа между реестрами), `compare-tags` (сравнение
+  тегов и разбор образа), `cleanup-registry` (безопасное удаление тегов и
+  манифестов), `archive-transfer` (выгрузка/загрузка архивов через
+  `export_image`/`import_image`). Раздел «Готовые сценарии для агента (Skill)» —
+  в `docs/mcp.md`.
+
+- `docs/mcp.md`: советы по настройке доступа и разрешений MCP в Claude Code —
+  три уровня конфигурации (`.mcp.json` / user scope, `enabledMcpjsonServers`,
+  `permissions.allow` с `mcp__regpanel__*`), точечные разрешения для инструментов
+  чтения и записи, предупреждение о хранении токена в коммитируемом `.mcp.json`.
+
+- MCP: инструменты работы с локальными архивами образов — `import_image`
+  (загрузка из `docker save` / OCI layout) и `export_image` (выгрузка в `.tar`,
+  совместимый с `docker load`), плюс песочница `mcp.filesDir` (абсолютный путь;
+  без него файловые инструменты скрыты). Доступ к файлам — через `os.Root`:
+  `..`, абсолютные пути и симлинки наружу отвергаются; импорт открывает только
+  обычные файлы, лимит распаковки `4×maxUploadSize`; `import_image` подтверждается
+  `confirm_target` (целевой `repo:tag`), `export_image` не перезаписывает файл без
+  `overwrite: true` и удаляет неполный архив при ошибке.
+  В `docs/mcp.md` добавлен готовый пример HTTP-подключения агента (Bearer-токен).
+
+- MCP-сервер (Model Context Protocol) для AI-агентов поверх `registry.Client`
+  (без CLI-подпроцессов и самообращений по HTTP): один прикладной слой и два
+  транспорта — stdio (`regpanel mcp`; агент запускает процесс сам) и stateless
+  `POST /mcp` у работающей панели. JSON-RPC 2.0 реализован вручную на стандартной
+  библиотеке (fuzz на разбор), внешних зависимостей нет. Инструменты: чтение —
+  `list_registries`, `list_repositories`, `list_tags`, `inspect_image`,
+  `get_manifest`; запись — `copy_image`, `pull_external`, `delete_tag`,
+  `delete_manifest` с двухэтапным подтверждением (`confirm_digest`/`confirm_source`
+  сверяется с фактическим digest). Конфигурация — блок `mcp: {enabled, readOnly,
+  tools, registries, auth.tokens[]}`: `readOnly` по умолчанию `true`, белые списки
+  инструментов и реестров, PBKDF2-хеши Bearer-токенов агентов (секреты в журнал и
+  вывод не попадают). Безопасность HTTP-эндпоинта: Bearer или Basic панели,
+  проверка `Origin`/`Host` (DNS rebinding), только `POST`, собственный лимитер
+  неудачных попыток; `/mcp` вынесен из CSRF панели. Данные реестра санитизируются и
+  помечаются как недоверенный контент (защита от prompt injection). Изменения
+  `mcp.*` применяются на лету (stdio шлёт `notifications/tools/list_changed`).
+  Документация — `docs/mcp.md`, параметры — `docs/configuration.md`, API —
+  `docs/usage.md`.
 
 - Поддержка провайдерского Container API для реестров, где Docker Registry API v2
   не отдаёт каталог (напр. Selectel Container Registry): просмотр (каталог, теги,

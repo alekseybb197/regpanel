@@ -76,9 +76,27 @@ func (s *Server) routes() http.Handler {
 		writeError(w, http.StatusNotFound, "unknown API endpoint")
 	})
 
-	var h http.Handler = mux
-	h = withCSRF(h)
-	h = s.withAuth(h)
+	var panel http.Handler = mux
+	panel = withCSRF(panel)
+	panel = s.withAuth(panel)
+
+	// MCP-эндпоинт вне цепочки Basic-auth и CSRF: агент не пришлёт
+	// X-Regpanel-Request, а аутентификация у него своя (Bearer-токены или
+	// Basic панели — внутри обработчика). Security headers и логирование
+	// действуют и на него.
+	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.TrimSuffix(r.URL.Path, "/") == "/mcp" { // только сам эндпоинт
+			st := s.st.Load()
+			if st == nil || st.mcp == nil {
+				writeError(w, http.StatusNotFound, "MCP endpoint is disabled (mcp.enabled: true)")
+				return
+			}
+			st.mcp.ServeHTTP(w, r)
+			return
+		}
+		panel.ServeHTTP(w, r)
+	})
+	var h http.Handler = root
 	h = withSecurityHeaders(h)
 	h = s.withLogging(h)
 	return h

@@ -26,7 +26,11 @@ type ImportOptions struct {
 	// MaxUncompressed — предел распаковки для .tar.gz архивов (защита от zip-бомб).
 	MaxUncompressed int64
 	// TempDir — каталог для временной распаковки.
-	TempDir  string
+	TempDir string
+	// Archive — уже открытый архив (например, из os.Root), если вызывающий сам
+	// контролирует путь. Если задан, archivePath игнорируется, а файл закрывает
+	// вызывающий.
+	Archive  *os.File
 	Progress func(ProgressEvent)
 }
 
@@ -140,11 +144,16 @@ func (c *Client) ImportImage(ctx context.Context, archivePath string, o ImportOp
 	if o.Progress == nil {
 		o.Progress = func(ProgressEvent) {}
 	}
-	f, err := os.Open(archivePath)
-	if err != nil {
+	f := o.Archive
+	if f == nil {
+		var err error
+		if f, err = os.Open(archivePath); err != nil {
+			return nil, err
+		}
+		defer f.Close()
+	} else if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	defer f.Close()
 	f, cleanup, err := maybeGunzip(f, o)
 	if err != nil {
 		return nil, err

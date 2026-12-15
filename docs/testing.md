@@ -4,7 +4,7 @@
 
 | Уровень | Где | Что проверяет | Запуск |
 |---|---|---|---|
-| Юнит | `internal/*/…_test.go` | парсер YAML (+fuzz), конфигурация, слияние, `${ENV}`, PBKDF2, watcher; клиент реестра во всех режимах аутентификации, пагинация, проверка digest, экспорт/импорт (OCI layout, `docker save`, gzip, symlink-дедупликация, вредоносные архивы), удаление тега/манифеста и ответ `405` при выключенном удалении; провайдерский Container API на фейке (каталог/теги/удаление/cleanup/GC, резолв имя→id, повтор после `401`, IAM-кеш и refresh); HTTP API, CSRF, Basic auth, лимит попыток, коды ошибок, hot-reload листенера с откатом, TLS; CLI | `make test` |
+| Юнит | `internal/*/…_test.go` | парсер YAML (+fuzz), конфигурация, слияние, `${ENV}`, PBKDF2, watcher; клиент реестра во всех режимах аутентификации, пагинация, проверка digest, экспорт/импорт (OCI layout, `docker save`, gzip, symlink-дедупликация, вредоносные архивы), удаление тега/манифеста и ответ `405` при выключенном удалении; провайдерский Container API на фейке (каталог/теги/удаление/cleanup/GC, резолв имя→id, повтор после `401`, IAM-кеш и refresh); HTTP API, CSRF, Basic auth, лимит попыток, коды ошибок, hot-reload листенера с откатом, TLS; MCP (JSON-RPC + fuzz, инструменты, двухэтапное подтверждение, `readOnly`/белые списки, импорт/экспорт архивов в песочнице `filesDir`, stdio и HTTP-транспорты, Bearer/Basic, `Origin`, hot-reload); CLI | `make test` |
 | Стенд (e2e) | `test/e2e`, `test/stand` | настоящий `registry:2`, реестр с htpasswd, regpanel сайдкаром в контейнере с HTTPS и Basic auth, hot-reload через bind mount, совместимость с `docker push/pull/load/run` | `make e2e` |
 
 Юнит-тесты не требуют Docker и сети: реестр эмулирует
@@ -16,6 +16,7 @@ Bearer/token-сервером; провайдерский Container API — `New
 make test                                    # go test -race ./...
 make cover                                   # покрытие
 go test -run='^$' -fuzz=FuzzParse -fuzztime=1m ./internal/yamlite/
+go test -run='^$' -fuzz=FuzzParseMessage -fuzztime=1m ./internal/mcp/   # разбор JSON-RPC
 ```
 
 ## Стенд
@@ -69,7 +70,7 @@ flowchart LR
 ## CI
 
 `.github/workflows/ci.yml` — на каждый PR и push в `main` (кроме изменений только в
-не кодовых файлах — `docs/`, `deploy/`, `examples/`, `test/stand/`, `*.md`, `LICENSE`,
+не кодовых файлах — `docs/`, `deploy/`, `examples/`, `skills/`, `test/stand/`, `*.md`, `LICENSE`,
 `.gitignore`, `.dockerignore`, шаблоны `.github`; правки самих workflow фильтром не
 покрываются):
 
