@@ -126,7 +126,7 @@ printf '%s' 'S3cret!' | regpanel hash-password
 | [docs/configuration.md](docs/configuration.md) | 全部 YAML 参数、文件合并、热重载 |
 | [docs/deployment.md](docs/deployment.md) | 二进制 + systemd、Docker、Compose 与 Kubernetes 边车、TLS、认证 |
 | [docs/usage.md](docs/usage.md) | 界面、快捷键、HTTP API |
-| [docs/mcp.md](docs/mcp.md) | AI 代理的 MCP 服务器：接入、工具、安全 |
+| [docs/mcp.md](docs/mcp.md) | AI 代理的 MCP 服务器：接入、工具、安全、[skill](skills/regpanel/SKILL.md) |
 | [docs/security.md](docs/security.md) | 威胁模型与防护措施 |
 | [docs/testing.md](docs/testing.md) | 单元测试、测试台、CI |
 

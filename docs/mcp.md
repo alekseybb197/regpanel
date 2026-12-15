@@ -168,6 +168,32 @@ summary, …}`; агент показывает сводку пользоват�
 - **Транспорт.** HTTP: Bearer/Basic и проверка `Origin`; stdio: доверенный процесс,
   запущенный самим агентом.
 
+## Готовые сценарии для агента (Skill)
+
+В репозитории лежит Skill [`skills/regpanel/`](../skills/regpanel/SKILL.md):
+описание всех инструментов, правил выбора реестра, работы с тегами и digest,
+ограничений `readOnly`, двухэтапного подтверждения и файловой песочницы, а
+также пошаговые сценарии:
+
+| Сценарий | Файл |
+|---|---|
+| продвижение/копирование образа между реестрами | [`workflows/promote-image.md`](../skills/regpanel/workflows/promote-image.md) |
+| сравнение тегов и разбор образа | [`workflows/compare-tags.md`](../skills/regpanel/workflows/compare-tags.md) |
+| безопасная очистка реестра (удаление тегов/манифестов) | [`workflows/cleanup-registry.md`](../skills/regpanel/workflows/cleanup-registry.md) |
+| выгрузка/загрузка образов через архивы (`mcp.filesDir`) | [`workflows/archive-transfer.md`](../skills/regpanel/workflows/archive-transfer.md) |
+
+Skill — обычный набор Markdown-файлов (формат Claude Code Skills), его можно
+подключить к агенту, скопировав или ссимлинкав каталог:
+
+```bash
+# для проекта (или в ~/.claude/skills/regpanel для всех проектов)
+mkdir -p .claude/skills
+ln -s ../../skills/regpanel .claude/skills/regpanel
+```
+
+Claude Code подхватит `SKILL.md` по frontmatter `name`/`description`; агент
+читает нужный workflow из `workflows/` перед выполнением задачи.
+
 ## Горячая перезагрузка
 
 При изменении конфигурации ограничения (`mcp.readOnly`, `mcp.tools`,

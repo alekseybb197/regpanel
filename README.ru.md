@@ -132,7 +132,7 @@ printf '%s' 'S3cret!' | regpanel hash-password
 | [docs/configuration.md](docs/configuration.md) | все параметры YAML, слияние файлов, hot-reload |
 | [docs/deployment.md](docs/deployment.md) | бинарь + systemd, Docker, сайдкар в Compose и Kubernetes, TLS, auth |
 | [docs/usage.md](docs/usage.md) | интерфейс, горячие клавиши, HTTP API |
-| [docs/mcp.md](docs/mcp.md) | MCP-сервер для AI-агентов: подключение, инструменты, безопасность |
+| [docs/mcp.md](docs/mcp.md) | MCP-сервер для AI-агентов: подключение, инструменты, безопасность, [skill](skills/regpanel/SKILL.md) |
 | [docs/security.md](docs/security.md) | модель угроз и меры защиты |
 | [docs/testing.md](docs/testing.md) | юнит-тесты, стенд, CI |
 
