@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/alekseybb197/regpanel/internal/registry"
 )
@@ -14,8 +16,11 @@ type tool struct {
 	title       string
 	description string
 	readOnly    bool
-	schema      schemaObj
-	call        func(ctx context.Context, a *App, args json.RawMessage) (*toolResult, error)
+	// fileTool — доступ к файловой системе внутри mcp.filesDir; без каталога
+	// инструмент скрыт и отклоняется.
+	fileTool bool
+	schema   schemaObj
+	call     func(ctx context.Context, a *App, args json.RawMessage) (*toolResult, error)
 }
 
 // toolResult — результат вызова инструмента.
@@ -119,6 +124,39 @@ var allTools = []tool{
 		call: callPullExternal,
 	},
 	{
+		name:        "import_image",
+		title:       "Import image from archive",
+		description: "Загрузка образа из локального архива (docker save / OCI layout, .tar или .tar.gz) внутри mcp.filesDir. Требует confirm_target — целевой repo:tag.",
+		readOnly:    false,
+		fileTool:    true,
+		schema: objectSchema(schemaObj{
+			"file":           strProp("путь к архиву относительно mcp.filesDir"),
+			"registry":       strProp("реестр-приёмник из конфигурации"),
+			"repository":     strProp("репозиторий в приёмнике"),
+			"tag":            strProp("тег в приёмнике"),
+			"platform":       strProp("платформа os/arch[/variant] для multi-arch архива"),
+			"source":         strProp("образ в архиве, если их несколько (тег или имя)"),
+			"confirm_target": strProp("подтверждение: целевой repo:tag"),
+		}, "file", "repository", "tag", "confirm_target"),
+		call: callImportImage,
+	},
+	{
+		name:        "export_image",
+		title:       "Export image to archive",
+		description: "Выгрузка образа в локальный архив (.tar, совместим с docker load и OCI layout) внутри mcp.filesDir. Существующий файл перезаписывается только при overwrite: true.",
+		readOnly:    false,
+		fileTool:    true,
+		schema: objectSchema(schemaObj{
+			"file":       strProp("путь к архиву относительно mcp.filesDir"),
+			"registry":   strProp("имя реестра из конфигурации"),
+			"repository": strProp("имя репозитория"),
+			"reference":  strProp("тег или digest"),
+			"platform":   strProp("платформа os/arch[/variant] для multi-arch индекса"),
+			"overwrite":  boolProp("перезаписать существующий файл"),
+		}, "file", "repository", "reference"),
+		call: callExportImage,
+	},
+	{
 		name:        "delete_tag",
 		title:       "Delete tag",
 		description: "Удаление тега (манифест остаётся, пока на него ссылаются). Требует confirm_digest — digest, в который сейчас указывает тег.",
@@ -156,22 +194,33 @@ func argsError(err error) (*toolResult, error) {
 // confirmationRequired — двухэтапное подтверждение опасной операции: первый
 // вызов без confirm ничего не меняет и возвращает digest для повтора.
 func confirmationRequired(kind, digest, summary string) *toolResult {
+	return confirmationRequiredNamed(kind, "confirm_digest", "digest", digest, summary)
+}
+
+// confirmationRequiredNamed — обобщённая форма подтверждения для операций, где
+// подтверждается не digest, а, например, целевой тег (import_image).
+func confirmationRequiredNamed(kind, param, field, value, summary string) *toolResult {
 	return &toolResult{
 		Structured: map[string]any{
 			"confirmationRequired": true,
 			"kind":                 kind,
-			"digest":               digest,
+			"confirm_param":        param,
+			field:                  value,
 			"summary":              summary,
 		},
-		Text:    "Требуется подтверждение: " + summary + ". Повторите вызов с confirm_digest=" + digest + ".",
+		Text:    "Требуется подтверждение: " + summary + ". Повторите вызов с " + param + "=" + value + ".",
 		IsError: true,
 	}
 }
 
 func confirmMismatch(want, got string) *toolResult {
+	return confirmMismatchNamed("confirm_digest", "digest", want, got)
+}
+
+func confirmMismatchNamed(param, field, want, got string) *toolResult {
 	return &toolResult{
-		Structured: map[string]any{"confirmationRequired": true, "expected": want, "given": got},
-		Text:       "Подтверждение не совпадает с текущим digest. Повторите с confirm_digest=" + want + ".",
+		Structured: map[string]any{"confirmationRequired": true, "confirm_param": param, "expected": want, "given": got},
+		Text:       "Подтверждение не совпадает. Повторите с " + param + "=" + want + ".",
 		IsError:    true,
 	}
 }
@@ -558,6 +607,183 @@ func callPullExternal(ctx context.Context, a *App, args json.RawMessage) (*toolR
 		},
 		Text: fmt.Sprintf("Импортировано %s → %s, digest %s.", res.Source, res.Target, res.Digest),
 	}, nil
+}
+
+type importImageArgs struct {
+	File          string `json:"file"`
+	Registry      string `json:"registry"`
+	Repository    string `json:"repository"`
+	Tag           string `json:"tag"`
+	Platform      string `json:"platform"`
+	Source        string `json:"source"`
+	ConfirmTarget string `json:"confirm_target"`
+}
+
+// callImportImage загружает образ из архива в mcp.filesDir. Песочница — os.Root:
+// «..» и симлинки наружу отвергаются, открывается только обычный файл.
+func callImportImage(ctx context.Context, a *App, args json.RawMessage) (*toolResult, error) {
+	var in importImageArgs
+	if e := DecodeParams(args, &in); e != nil {
+		return argsError(fmt.Errorf("%s", e.Message))
+	}
+	if err := registry.ValidateRepository(in.Repository); err != nil {
+		return argsError(err)
+	}
+	if err := registry.ValidateTag(in.Tag); err != nil {
+		return argsError(err)
+	}
+	plat, err := platformArg(in.Platform)
+	if err != nil {
+		return argsError(err)
+	}
+	st := a.snapshot()
+	c, name, err := a.pick(st, in.Registry)
+	if err != nil {
+		return argsError(err)
+	}
+	if err := a.writeAllowed(st, c); err != nil {
+		return argsError(err)
+	}
+	root, err := a.filesRoot(st)
+	if err != nil {
+		return argsError(err)
+	}
+	defer root.Close()
+	file, err := openSandboxFile(root, in.File)
+	if err != nil {
+		return argsError(err)
+	}
+	defer file.Close()
+	target := in.Repository + ":" + in.Tag
+	if in.ConfirmTarget == "" {
+		summary := fmt.Sprintf("загрузку архива %s в %s/%s", in.File, name, target)
+		if d, err := c.HeadManifest(ctx, in.Repository, in.Tag); err == nil && d.Digest != "" {
+			summary = fmt.Sprintf("загрузку архива %s в %s/%s (перезапишет текущий @%s)", in.File, name, target, d.Digest)
+		}
+		return confirmationRequiredNamed("import", "confirm_target", "target", target, summary), nil
+	}
+	if in.ConfirmTarget != target {
+		return confirmMismatchNamed("confirm_target", "target", target, in.ConfirmTarget), nil
+	}
+	opts := registry.ImportOptions{
+		Repository: in.Repository, Tag: in.Tag, Platform: plat, SourceRef: in.Source,
+		TempDir: tempDirOf(st), Archive: file, MaxUncompressed: maxUncompressedOf(st),
+	}
+	res, err := c.ImportImage(ctx, in.File, opts)
+	if err != nil {
+		return argsError(fmt.Errorf("import: %w", err))
+	}
+	a.audit("import_image", name, in.Repository, res.Digest)
+	return &toolResult{
+		Structured: map[string]any{
+			"format": res.Format, "digest": res.Digest, "mediaType": res.MediaType, "reference": res.Reference,
+			"blobsPushed": res.BlobsPushed, "blobsSkipped": res.BlobsSkipped, "bytesPushed": res.BytesPushed,
+			"registry": name, "file": in.File,
+		},
+		Text: fmt.Sprintf("Загружено %s из %s: %s, блобов передано %d, пропущено %d.",
+			res.Reference, in.File, res.Digest, res.BlobsPushed, res.BlobsSkipped),
+	}, nil
+}
+
+type exportImageArgs struct {
+	File       string `json:"file"`
+	Registry   string `json:"registry"`
+	Repository string `json:"repository"`
+	Reference  string `json:"reference"`
+	Platform   string `json:"platform"`
+	Overwrite  bool   `json:"overwrite"`
+}
+
+// callExportImage выгружает образ в архив внутри mcp.filesDir. Существующий файл
+// по умолчанию не перезаписывается; неполный архив при ошибке удаляется.
+func callExportImage(ctx context.Context, a *App, args json.RawMessage) (*toolResult, error) {
+	var in exportImageArgs
+	if e := DecodeParams(args, &in); e != nil {
+		return argsError(fmt.Errorf("%s", e.Message))
+	}
+	if err := registry.ValidateRepository(in.Repository); err != nil {
+		return argsError(err)
+	}
+	if err := registry.ValidateReference(in.Reference); err != nil {
+		return argsError(err)
+	}
+	plat, err := platformArg(in.Platform)
+	if err != nil {
+		return argsError(err)
+	}
+	st := a.snapshot()
+	c, name, err := a.pick(st, in.Registry)
+	if err != nil {
+		return argsError(err)
+	}
+	root, err := a.filesRoot(st)
+	if err != nil {
+		return argsError(err)
+	}
+	defer root.Close()
+	if !in.Overwrite {
+		if _, err := root.Stat(in.File); err == nil {
+			return argsError(fmt.Errorf("file %q already exists in mcp.filesDir; pass overwrite: true to replace it", in.File))
+		}
+	}
+	f, err := root.Create(in.File)
+	if err != nil {
+		return argsError(fmt.Errorf("create %s: %w", in.File, err))
+	}
+	opts := registry.ExportOptions{Platform: plat}
+	if ref, rerr := registry.ParseReference(in.Repository+":"+in.Reference, "latest"); rerr == nil && ref.Tag != "" {
+		opts.RepoTag = c.PullHost() + "/" + ref.Repository + ":" + ref.Tag
+	}
+	res, err := c.ExportImage(ctx, in.Repository, in.Reference, f, opts)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = root.Remove(in.File)
+		return argsError(fmt.Errorf("export: %w", err))
+	}
+	a.log().Info("mcp export", "registry", name, "repository", in.Repository, "reference", in.Reference, "file", in.File)
+	return &toolResult{
+		Structured: map[string]any{
+			"file": in.File, "digest": res.Digest, "mediaType": res.MediaType, "platform": res.Platform,
+			"layers": res.Layers, "bytes": res.Bytes, "registry": name, "reference": in.Repository + ":" + in.Reference,
+		},
+		Text: fmt.Sprintf("Выгружено %s в %s (%d слоёв, %d байт), digest %s.",
+			in.Repository+":"+in.Reference, in.File, res.Layers, res.Bytes, res.Digest),
+	}, nil
+}
+
+// openSandboxFile открывает обычный файл по относительному пути внутри root.
+// os.Root отвергает «..», абсолютные пути и симлинки наружу.
+func openSandboxFile(root *os.Root, name string) (*os.File, error) {
+	if name == "" {
+		return nil, fmt.Errorf("file is required")
+	}
+	if filepath.IsAbs(name) {
+		return nil, fmt.Errorf("file must be a relative path inside mcp.filesDir")
+	}
+	fi, err := root.Stat(name)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", name, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", name)
+	}
+	return root.Open(name)
+}
+
+func tempDirOf(st Snapshot) string {
+	if st.Config == nil {
+		return ""
+	}
+	return st.Config.Server.TempDir
+}
+
+func maxUncompressedOf(st Snapshot) int64 {
+	if st.Config == nil {
+		return 0
+	}
+	return 4 * int64(st.Config.Server.MaxUploadSize)
 }
 
 type deleteTagArgs struct {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -356,6 +358,135 @@ func TestCopyImageTwoPhase(t *testing.T) {
 	}
 	if _, ok := e.fr.HasTag("team/app", "copy"); !ok {
 		t.Fatal("copy did not create tag")
+	}
+}
+
+// fileEnv — окружение с песочницей mcp.filesDir.
+func fileEnv(t *testing.T, mutate ...func(*config.Config)) (*fakeEnv, string) {
+	t.Helper()
+	dir := t.TempDir()
+	e := newEnv(t, append([]func(*config.Config){func(c *config.Config) { c.MCP.FilesDir = dir }}, mutate...)...)
+	return e, dir
+}
+
+func TestFileToolsHiddenWithoutFilesDir(t *testing.T) {
+	e := newEnv(t)
+	resp := e.call(t, "tools/list", nil)
+	for _, tl := range resp.Result.(map[string]any)["tools"].([]map[string]any) {
+		if n := tl["name"]; n == "import_image" || n == "export_image" {
+			t.Fatalf("file tool %v listed without mcp.filesDir", n)
+		}
+	}
+	// Вызов всё равно отклоняется как скрытый инструмент.
+	resp = e.call(t, "tools/call", map[string]any{"name": "import_image", "arguments": map[string]any{}})
+	if resp.Error == nil {
+		t.Fatalf("call without filesDir = %v", resp.Result)
+	}
+}
+
+func TestFileToolsListedWithFilesDir(t *testing.T) {
+	e, _ := fileEnv(t)
+	resp := e.call(t, "tools/list", nil)
+	seen := map[string]bool{}
+	for _, tl := range resp.Result.(map[string]any)["tools"].([]map[string]any) {
+		seen[tl["name"].(string)] = true
+	}
+	if !seen["import_image"] || !seen["export_image"] {
+		t.Fatalf("file tools missing: %v", seen)
+	}
+	// readOnly по-прежнему скрывает их.
+	e2, _ := fileEnv(t, func(c *config.Config) { c.MCP.ReadOnly = ptr(true) })
+	resp = e2.call(t, "tools/list", nil)
+	for _, tl := range resp.Result.(map[string]any)["tools"].([]map[string]any) {
+		if n := tl["name"]; n == "import_image" || n == "export_image" {
+			t.Fatalf("file tool %v listed in read-only mode", n)
+		}
+	}
+}
+
+func TestImportImageTool(t *testing.T) {
+	e, dir := fileEnv(t)
+	if _, err := registrytest.BuildDockerArchive(filepath.Join(dir, "img.tar"), "app:1.0", "amd64", 2); err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{
+		"file": "img.tar", "registry": "main", "repository": "imported", "tag": "1.0", "source": "app:1.0",
+	}
+	sc, isErr := e.callTool(t, "import_image", args)
+	if !isErr || sc["confirmationRequired"] != true {
+		t.Fatalf("step 1 = %v", sc)
+	}
+	if sc["target"] != "imported:1.0" {
+		t.Fatalf("confirm target = %v", sc["target"])
+	}
+	args["confirm_target"] = "imported:other"
+	sc, isErr = e.callTool(t, "import_image", args)
+	if !isErr || sc["confirmationRequired"] != true || sc["expected"] != "imported:1.0" {
+		t.Fatalf("mismatch = %v", sc)
+	}
+	args["confirm_target"] = "imported:1.0"
+	sc, isErr = e.callTool(t, "import_image", args)
+	if isErr {
+		t.Fatalf("import error: %v", sc)
+	}
+	if sc["digest"] == "" || sc["format"] != "docker-archive" {
+		t.Fatalf("import result = %v", sc)
+	}
+	if _, ok := e.fr.HasTag("imported", "1.0"); !ok {
+		t.Fatal("import did not create tag")
+	}
+
+	// Побег из песочницы и абсолютный путь отвергаются.
+	for _, bad := range []string{"../escape.tar", filepath.Join(dir, "img.tar")} {
+		_, isErr = e.callTool(t, "import_image", map[string]any{
+			"file": bad, "repository": "x", "tag": "1", "confirm_target": "x:1",
+		})
+		if !isErr {
+			t.Fatalf("expected error for file %q", bad)
+		}
+	}
+}
+
+func TestImportImageToolReadOnlyRegistry(t *testing.T) {
+	e, dir := fileEnv(t, func(c *config.Config) { c.Registries[0].ReadOnly = true })
+	if _, err := registrytest.BuildDockerArchive(filepath.Join(dir, "img.tar"), "app:1.0", "amd64", 1); err != nil {
+		t.Fatal(err)
+	}
+	_, isErr := e.callTool(t, "import_image", map[string]any{
+		"file": "img.tar", "repository": "imported", "tag": "1.0", "confirm_target": "imported:1.0",
+	})
+	if !isErr {
+		t.Fatal("import into read-only registry must fail")
+	}
+}
+
+func TestExportImageTool(t *testing.T) {
+	e, dir := fileEnv(t)
+	args := map[string]any{"file": "out.tar", "repository": "team/app", "reference": "v1"}
+	sc, isErr := e.callTool(t, "export_image", args)
+	if isErr {
+		t.Fatalf("export error: %v", sc)
+	}
+	if sc["digest"] == "" {
+		t.Fatalf("export result = %v", sc)
+	}
+	fi, err := os.Stat(filepath.Join(dir, "out.tar"))
+	if err != nil || fi.Size() == 0 {
+		t.Fatalf("archive: %v, %v", fi, err)
+	}
+	// Повтор без overwrite — ошибка, с overwrite — успех.
+	if _, isErr = e.callTool(t, "export_image", args); !isErr {
+		t.Fatal("expected file-exists error")
+	}
+	args["overwrite"] = true
+	if _, isErr = e.callTool(t, "export_image", args); isErr {
+		t.Fatal("overwrite export failed")
+	}
+	// Абсолютный путь отвергается.
+	if _, isErr = e.callTool(t, "export_image", map[string]any{
+		"file": filepath.Join(dir, "abs.tar"), "repository": "team/app", "reference": "v1",
+	}); !isErr {
+		t.Fatal("absolute path must be rejected")
 	}
 }
 

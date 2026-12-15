@@ -3,6 +3,7 @@ package mcp
 import (
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"unicode"
 
@@ -116,15 +117,21 @@ func (a *App) audit(tool, registryName, repository, reference string) {
 func (a *App) visibleToolNames(st Snapshot) []string {
 	allow := map[string]bool{}
 	ro := true
+	files := false
 	if st.Config != nil {
 		for _, n := range st.Config.MCP.Tools {
 			allow[n] = true
 		}
 		ro = st.Config.MCP.IsReadOnly()
+		files = st.Config.MCP.FilesDir != ""
 	}
 	names := make([]string, 0, len(allTools))
 	for _, t := range allTools {
 		if ro && !t.readOnly {
+			continue
+		}
+		// Файловые инструменты без mcp.filesDir недоступны — не показываем их.
+		if t.fileTool && !files {
 			continue
 		}
 		if len(allow) > 0 && !allow[t.name] {
@@ -133,6 +140,24 @@ func (a *App) visibleToolNames(st Snapshot) []string {
 		names = append(names, t.name)
 	}
 	return names
+}
+
+// filesRoot открывает каталог-песочницу mcp.filesDir. os.Root не позволяет
+// выйти за каталог: имена с «..» и симлинки наружу отвергаются на уровне ОС.
+// Без mcp.filesDir (или при ошибке открытия) инструменты не работают.
+func (a *App) filesRoot(st Snapshot) (*os.Root, error) {
+	dir := ""
+	if st.Config != nil {
+		dir = st.Config.MCP.FilesDir
+	}
+	if dir == "" {
+		return nil, fmt.Errorf("file tools require mcp.filesDir to be set")
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("open mcp.filesDir: %w", err)
+	}
+	return root, nil
 }
 
 // sanitize очищает строку из реестра для вывода агенту: убирает управляющие
