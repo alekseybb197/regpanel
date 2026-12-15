@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -33,7 +34,10 @@ type MCP struct {
 	Tools []string `yaml:"tools"`
 	// Registries — белый список реестров; пусто — все.
 	Registries []string `yaml:"registries"`
-	Auth       MCPAuth  `yaml:"auth"`
+	// FilesDir — каталог-песочница для инструментов import_image/export_image.
+	// Пусто — файловые инструменты недоступны агенту.
+	FilesDir string  `yaml:"filesDir"`
+	Auth     MCPAuth `yaml:"auth"`
 }
 
 // IsReadOnly сообщает, разрешены ли мутации (по умолчанию нет).
@@ -62,6 +66,8 @@ var KnownMCPTools = []string{
 	"get_manifest",
 	"copy_image",
 	"pull_external",
+	"import_image",
+	"export_image",
 	"delete_tag",
 	"delete_manifest",
 }
@@ -553,6 +559,9 @@ func (c *Config) validateMCP(registries map[string]bool) []string {
 	m := c.MCP
 	var errs []string
 	add := func(f string, a ...any) { errs = append(errs, fmt.Sprintf(f, a...)) }
+	if m.FilesDir != "" && !filepath.IsAbs(m.FilesDir) {
+		add("mcp.filesDir: must be an absolute path")
+	}
 	seenTools := map[string]bool{}
 	for i, t := range m.Tools {
 		if !knownMCPTool(t) {
