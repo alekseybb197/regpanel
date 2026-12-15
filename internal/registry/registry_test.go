@@ -434,6 +434,32 @@ func TestImportDockerArchive(t *testing.T) {
 	}
 }
 
+// TestImportImageFromArchiveFile проверяет импорт из уже открытого *os.File
+// (путь вызывающего, например os.Root в MCP): archivePath игнорируется, файл
+// остаётся во владении вызывающего.
+func TestImportImageFromArchiveFile(t *testing.T) {
+	fr := registrytest.New(registrytest.AuthBasic)
+	defer fr.Close()
+	path, _ := buildDockerArchive(t, false)
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	c := newClient(t, fr)
+	res, err := c.ImportImage(context.Background(), "/nonexistent/ignored.tar",
+		ImportOptions{Repository: "opened", Tag: "1.0", SourceRef: "app:1.0", TempDir: t.TempDir(), Archive: f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Format != "docker-archive" || res.Reference != "opened:1.0" {
+		t.Fatalf("result: %+v", res)
+	}
+	if _, err := c.GetManifest(context.Background(), "opened", "1.0"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestImportErrors(t *testing.T) {
 	fr := registrytest.New(registrytest.AuthNone)
 	defer fr.Close()
