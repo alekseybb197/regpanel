@@ -102,6 +102,109 @@ Content negotiation: сервер всегда отвечает одним JSON-
 
 Неудачные попытки ограничиваются (429 после серии ошибок с одного адреса).
 
+### Доступ и разрешения (Claude Code)
+
+В Claude Code настройка MCP состоит из трёх независимых уровней — их полезно
+не путать:
+
+| Уровень | Где | Что задаёт |
+|---|---|---|
+| Определение сервера | `.mcp.json` проекта или user scope (`~/.claude.json`) | как подключиться: транспорт, URL/команда, заголовки |
+| Разрешение сервера из проекта | `.claude/settings.local.json` → `enabledMcpjsonServers` | можно ли загрузить сервер из проектного `.mcp.json` |
+| Разрешения инструментов | `.claude/settings.local.json`, `.claude/settings.json`, `~/.claude/settings.json` → `permissions.allow` | какие `mcp__regpanel__<инструмент>` вызываются без вопроса |
+
+#### Вариант для одного проекта
+
+1. `<корень-проекта>/.mcp.json` — определение сервера:
+
+   ```json
+   {
+     "mcpServers": {
+       "regpanel": {
+         "type": "http",
+         "url": "https://registry.example.com:8443/mcp",
+         "headers": {
+           "Authorization": "Bearer s3cret-agent-token"
+         }
+       }
+     }
+   }
+   ```
+
+   Файл можно закоммитить и раздать команде, но **не коммитьте в него токен**:
+   либо используйте Basic панели/переменную окружения клиента, либо держите
+   определение с секретом в локальном файле или user scope.
+
+2. `.claude/settings.local.json` — личное разрешение загрузить сервер из
+   проектного `.mcp.json` и (при желании) авторазрешения на вызовы:
+
+   ```json
+   {
+     "enabledMcpjsonServers": ["regpanel"],
+     "permissions": {
+       "allow": [
+         "mcp__regpanel__list_registries",
+         "mcp__regpanel__list_repositories",
+         "mcp__regpanel__list_tags",
+         "mcp__regpanel__inspect_image",
+         "mcp__regpanel__get_manifest"
+       ]
+     }
+   }
+   ```
+
+   `enabledMcpjsonServers` относится **только** к серверам из проектного
+   `.mcp.json` и выражает ваше доверие к репозиторию: держите его в
+   `.claude/settings.local.json` (добавьте файл в `.gitignore`), а не в общем
+   `.claude/settings.json`.
+
+#### Вариант для всех проектов (user scope)
+
+```bash
+claude mcp add --transport http --scope user regpanel \
+  https://registry.example.com:8443/mcp \
+  --header "Authorization: Bearer s3cret-agent-token"
+
+# или готовым JSON:
+claude mcp add-json --scope user regpanel \
+  '{"type":"http","url":"https://registry.example.com:8443/mcp","headers":{"Authorization":"Bearer s3cret-agent-token"}}'
+```
+
+Определения сохраняются в `~/.claude.json` — меняйте их через `claude mcp`, а
+не вручную (там же хранится служебное состояние). При user scope проектный
+`.mcp.json` и `enabledMcpjsonServers` не нужны. Разрешения инструментов
+добавляются в `~/.claude/settings.json`:
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "mcp__regpanel__list_registries",
+      "mcp__regpanel__list_tags"
+    ]
+  }
+}
+```
+
+#### Правила разрешений инструментов
+
+- Формат правила: `mcp__<сервер>__<инструмент>` или `mcp__<сервер>__*`
+  (например, `mcp__regpanel__inspect_image`, `mcp__regpanel__*`).
+- `mcp__regpanel__*` отключает запрос подтверждения **для всех** инструментов
+  сервера, включая мутирующие. Двухэтапное подтверждение regpanel
+  (`confirmationRequired` и `confirm_*`) при этом остаётся на стороне сервера,
+  но безопаснее разрешать точечно: инструменты чтения — сразу, а запись
+  (`copy_image`, `pull_external`, `import_image`, `export_image`, `delete_tag`,
+  `delete_manifest`) — по мере необходимости или не добавлять в `allow`, чтобы
+  каждый вызов подтверждался в Claude Code.
+- Настройки клиента **дополняют, а не заменяют** серверные ограничения:
+  `mcp.readOnly` (по умолчанию `true`), `mcp.tools`, `mcp.registries`,
+  `mcp.filesDir`, Bearer-токены. Надёжнее ограничивать на сервере: правило
+  `mcp__regpanel__*` не откроет инструмент, скрытый настройками regpanel.
+- Проверка: `claude mcp list`, `claude mcp get regpanel`; в интерактивной
+  сессии — `/mcp` (состояние, Reconnect) и `/permissions` (применённые
+  правила). После правки настроек обычно нужна новая сессия.
+
 ## Инструменты
 
 `mcp.readOnly` (по умолчанию `true`) оставляет только инструменты чтения.

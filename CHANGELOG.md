@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-15
+
 ### Добавлено
 
 - Skill [`skills/regpanel/`](skills/regpanel/SKILL.md) для работы с реестром через
@@ -16,6 +18,11 @@
   манифестов), `archive-transfer` (выгрузка/загрузка архивов через
   `export_image`/`import_image`). Раздел «Готовые сценарии для агента (Skill)» —
   в `docs/mcp.md`.
+
+- `docs/mcp.md`: советы по настройке доступа и разрешений MCP в Claude Code —
+  три уровня конфигурации (`.mcp.json` / user scope, `enabledMcpjsonServers`,
+  `permissions.allow` с `mcp__regpanel__*`), точечные разрешения для инструментов
+  чтения и записи, предупреждение о хранении токена в коммитируемом `.mcp.json`.
 
 - MCP: инструменты работы с локальными архивами образов — `import_image`
   (загрузка из `docker save` / OCI layout) и `export_image` (выгрузка в `.tar`,
