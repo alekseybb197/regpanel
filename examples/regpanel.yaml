@@ -92,6 +92,7 @@ watch:
 #   readOnly: true              # только инструменты чтения (мутирующие скрыты)
 #   tools: []                   # белый список инструментов; пусто — все доступные
 #   registries: []              # белый список реестров для агента; пусто — все
+#   filesDir: /var/lib/regpanel/files  # песочница import_image/export_image; пусто — выкл.
 #   auth:
 #     tokens: []                # Bearer-токены агентов
 #     # - name: claude-code

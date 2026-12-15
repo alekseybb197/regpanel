@@ -150,6 +150,7 @@ registries:
 | `mcp.readOnly` | `true` | оставить только инструменты чтения (мутирующие скрыты и отклоняются) |
 | `mcp.tools` | все доступные | белый список инструментов (см. таблицу в `docs/mcp.md`); пусто — все |
 | `mcp.registries` | все | белый список реестров, доступных агенту; пусто — все |
+| `mcp.filesDir` | — | абсолютный путь к каталогу-песочнице для `import_image`/`export_image`; пусто — файловые инструменты недоступны |
 | `mcp.auth.tokens[]` | — | Bearer-токены агентов для HTTP |
 | `mcp.auth.tokens[].name` | обязательно | имя токена (для журнала и отзыва) |
 | `mcp.auth.tokens[].tokenHash` | обязательно | PBKDF2-хеш токена (`regpanel hash-password`) |
@@ -166,6 +167,7 @@ mcp:
   readOnly: false        # разрешить мутирующие инструменты
   tools: [list_tags, inspect_image, get_manifest, copy_image, delete_tag]
   registries: [container_api]   # ограничить агента одним реестром
+  filesDir: /var/lib/regpanel/files   # песочница import_image/export_image
   auth:
     tokens:
     - name: claude-code
@@ -200,7 +202,7 @@ mcp:
 | `log.level` | сразу |
 | `server.externalRegistries` | сразу — эндпоинт `pull` проверяет щит при каждом запросе; креды источника в конфиг не записываются |
 | `containerAPI` (включая `iam.*`, `tokenFile`, `passwordFile`) | сразу — секретные файлы в том же отслеживании (sha256 содержимого), что и остальные |
-| `mcp.*` (HTTP-эндпоинт, токены, `readOnly`, `tools`, `registries`) | сразу — эндпоинт пересобирается со снимком конфигурации; `regpanel mcp` получает `notifications/tools/list_changed` |
+| `mcp.*` (HTTP-эндпоинт, токены, `readOnly`, `tools`, `registries`, `filesDir`) | сразу — эндпоинт пересобирается со снимком конфигурации; `regpanel mcp` получает `notifications/tools/list_changed`; песочница `filesDir` открывается на каждый вызов |
 | `ui.title`, `ui.language` | сразу — отдаются через `/api/info`; открытая вкладка подхватит значение при следующей перезагрузке, если в браузере нет собственного выбора |
 | `listen`, `tls.enabled` | graceful перезапуск листенера; если новый адрес занят — откат на прежний |
 | `log.format`, `watch.enabled` | требуют перезапуска процесса |

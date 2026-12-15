@@ -61,6 +61,38 @@ echo -n 's3cret-agent-token' | regpanel hash-password   # хеш для tokenHas
 `X-Regpanel-Request`), но принимает только `POST` и сверяет `Origin` с `Host`
 (защита от DNS rebinding).
 
+Готовая конфигурация MCP-клиента для HTTP-транспорта (Claude Code, Cursor и
+совместимые клиенты, формат `mcpServers`):
+
+```json
+{
+  "mcpServers": {
+    "regpanel": {
+      "type": "http",
+      "url": "https://registry.example.com:8443/mcp",
+      "headers": {
+        "Authorization": "Bearer s3cret-agent-token"
+      }
+    }
+  }
+}
+```
+
+Для Claude Code тот же сервер добавляется командой:
+
+```bash
+claude mcp add --transport http regpanel https://registry.example.com:8443/mcp \
+  --header "Authorization: Bearer s3cret-agent-token"
+```
+
+Тот же транспорт можно указать в любом клиенте, поддерживающем
+`streamable HTTP`: URL — `…/mcp`, метод `POST`, заголовок авторизации. ALPN/
+Content negotiation: сервер всегда отвечает одним JSON-объектом на запрос.
+Если панель стоит за TLS, сертификат должен быть доверенным у агента (или
+используйте `caFile` и системный доверенный корень). Вместо Bearer-токена можно
+включить `server.auth.basic` и передать обычный Basic в заголовке
+`Authorization` — приоритет способов описан ниже.
+
 Аутентификация HTTP (по приоритету):
 
 1. `mcp.auth.tokens` заданы → обязателен `Authorization: Bearer <токен>`;
@@ -74,7 +106,8 @@ echo -n 's3cret-agent-token' | regpanel hash-password   # хеш для tokenHas
 
 `mcp.readOnly` (по умолчанию `true`) оставляет только инструменты чтения.
 `mcp.tools` сужает набор (белый список), `mcp.registries` — список реестров,
-доступных агенту.
+доступных агенту. `mcp.filesDir` включает файловые инструменты (без него
+`import_image`/`export_image` скрыты).
 
 | Инструмент | Доступ | Назначение | Обязательные аргументы |
 |---|---|---|---|
@@ -85,18 +118,25 @@ echo -n 's3cret-agent-token' | regpanel hash-password   # хеш для tokenHas
 | `get_manifest` | чтение | медиатип, digest и (по `raw`) сырой JSON (≤ 256 KiB) | `repository`, `reference` |
 | `copy_image` | запись | копирование между реестрами regpanel | `sourceRepository`, `reference`, `targetRegistry`, `confirm_digest`* |
 | `pull_external` | запись | импорт **анонимного** образа из внешнего реестра | `source`, `repository`, `confirm_source`* |
+| `import_image` | запись | загрузка образа из архива `docker save` / OCI layout внутри `mcp.filesDir` | `file`, `repository`, `tag`, `confirm_target`* |
+| `export_image` | запись | выгрузка образа в архив `.tar` внутри `mcp.filesDir` (по умолчанию без перезаписи) | `file`, `repository`, `reference` |
 | `delete_tag` | запись | удаление тега (манифест остаётся, пока на него ссылаются) | `repository`, `tag`, `confirm_digest`* |
 | `delete_manifest` | запись | удаление манифеста по digest | `repository`, `digest`, `confirm_digest`* |
+
+Файловые инструменты принимают только относительные пути внутри `mcp.filesDir`;
+`..`, абсолютные пути и симлинки наружу отвергаются. `import_image` открывает
+только обычный файл (не каталог), `export_image` по умолчанию не перезаписывает
+существующий архив — для замены нужен `overwrite: true`.
 
 `registry` можно опустить, если MCP доступен ровно один реестр — иначе вернётся
 ошибка с просьбой указать имя.
 
 \* Мутирующие инструменты используют **двухэтапное подтверждение**: первый вызов
-без `confirm_*` ничего не меняет и возвращает `{confirmationRequired: true, digest,
-summary}`; агент показывает digest и сводку пользователю и повторяет вызов с
-`confirm_digest` (для `pull_external` — `confirm_source`), совпадающим с
-фактическим digest. Это защищает от «слепых» удалений и подмены цели между
-шагами.
+без `confirm_*` ничего не меняет и возвращает `{confirmationRequired: true, kind,
+summary, …}`; агент показывает сводку пользователю и повторяет вызов с
+`confirm_digest` (для `pull_external` — `confirm_source`, для `import_image` —
+`confirm_target` = целевой `repo:tag`), совпадающим с фактическим значением. Это
+защищает от «слепых» удалений, подмены цели и случайной перезаписи тега.
 
 Ошибки исполнения инструмента возвращаются как `isError: true` в `content` и
 `structuredContent`, ошибки протокола — как JSON-RPC `error` (`-32601` —
@@ -120,6 +160,11 @@ summary}`; агент показывает digest и сводку пользов
   и проходит через тот же щит SSRF, что и веб-импорт
   (`server.externalRegistries`); приватные источники и учётные данные через MCP не
   поддерживаются.
+- **Файловая песочница.** `import_image`/`export_image` дают доступ к файлам только
+  внутри `mcp.filesDir` (через `os.Root`): имена с `..`, абсолютные пути и
+  симлинки наружу отвергаются ядром платформы; импорт открывает только обычные
+  файлы; экспорт пишет целевой файл напрямую и удаляет его при ошибке (неполный
+  архив не остаётся). Лимит размера архива при импорте — `4 × server.maxUploadSize`.
 - **Транспорт.** HTTP: Bearer/Basic и проверка `Origin`; stdio: доверенный процесс,
   запущенный самим агентом.
 
@@ -134,8 +179,8 @@ summary}`; агент показывает digest и сводку пользов
 
 ## Ограничения
 
-- Экспорт/импорт образов (`.tar`) через MCP не предоставляются — только просмотр,
-  копирование и удаление; для архива используйте UI/CLI.
+- Файловые инструменты (`import_image`/`export_image`) доступны только при заданном
+  `mcp.filesDir`; без него набор — просмотр, копирование, внешний импорт и удаление.
 - HTTP-транспорт stateless: нет серверных сессий, SSE и `Mcp-Session-Id`.
 - Batch-запросы JSON-RPC не поддерживаются (удалены в MCP 2025-06-18) и
   отклоняются как невалидные.
