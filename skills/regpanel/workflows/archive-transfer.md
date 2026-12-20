@@ -1,85 +1,85 @@
-# Workflow: работа с локальными архивами образов
+# Workflow: local image archives
 
-**Цель:** выгрузить образ из реестра regpanel в локальный `.tar` (совместим с
-`docker load` и OCI Image Layout) и/или загрузить образ в реестр из локального
-архива `docker save` / OCI layout — через файловую песочницу `mcp.filesDir`.
+**Goal:** export an image from a regpanel registry to a local `.tar` (compatible
+with `docker load` and OCI Image Layout) and/or import an image into a registry
+from a local `docker save` / OCI layout archive — via the `mcp.filesDir` file
+sandbox.
 
-**Предусловия:**
-- задан `mcp.filesDir` (абсолютный путь-песочница), иначе инструменты
-  `import_image`/`export_image` скрыты из `tools/list` и недоступны;
-- `mcp.readOnly: false`; для `import_image` — приёмник не `readOnly`;
-- MCP-инструменты `list_registries`, `get_manifest`, `inspect_image`,
-  `export_image`, `import_image` (при необходимости `list_tags`).
+**Prerequisites:**
+- `mcp.filesDir` is set (an absolute sandbox path), otherwise
+  `import_image`/`export_image` are hidden from `tools/list` and unavailable;
+- `mcp.readOnly: false`; for `import_image` — the target is not `readOnly`;
+- MCP tools `list_registries`, `get_manifest`, `inspect_image`, `export_image`,
+  `import_image` (`list_tags` if needed).
 
-**Песочница:** пути к файлам — **только относительные внутри `mcp.filesDir`**
-(например, `api-1.4.2.tar` или `backups/api.tar.gz`; вложенные каталоги должны
-существовать). `..`, абсолютные пути и симлинки наружу отвергаются. Администратор
-ограничивает каталог и его размер; лимит распаковки при импорте —
-`4 × server.maxUploadSize`.
+**Sandbox:** file paths are **relative inside `mcp.filesDir` only** (e.g.
+`api-1.4.2.tar` or `backups/api.tar.gz`; nested directories must exist). `..`,
+absolute paths and symlinks outside are rejected. The administrator limits the
+directory and its size; the unpack limit on import is `4 × server.maxUploadSize`.
 
-## A. Выгрузить образ в архив (`export_image`)
+## A. Export an image to an archive (`export_image`)
 
-1. Уточнить реестр, репозиторий, `reference` (тег или digest) и имя файла
-   (`file`). Если `reference` — multi-arch индекс, решите, какую платформу
-   выгружать: без `platform` берётся платформа по умолчанию (платформа
-   запущенного regpanel), для другой — передайте `platform: "os/arch[/variant]"`.
-   Список платформ индекса — `get_manifest` с `raw: true`.
-2. Проверить, что файл ещё не занят: если предыдущий вызов вернул ошибку
-   «file already exists» — уточните у пользователя, заменить ли файл
-   (`overwrite: true`) или выбрать другое имя. Не передавайте `overwrite: true`
-   без согласия.
-3. Вызвать `export_image`: `file`, `repository`, `reference`, [`registry`,
-   `platform`, `overwrite`]. Результат: `file`, `digest`, `mediaType`,
-   `platform`, `layers`, `bytes`, `registry`, `reference`.
-   При ошибке неполный архив удаляется сервером автоматически.
-4. Сообщить пользователю путь файла (относительно `mcp.filesDir`), digest, число
-   слоёв и размер. Архив можно передать командой `docker load -i <файл>`.
+1. Clarify the registry, repository, `reference` (tag or digest) and the file
+   name (`file`). If `reference` is a multi-arch index, decide which platform to
+   export: without `platform` the default platform (the running regpanel host)
+   is used; for another one pass `platform: "os/arch[/variant]"`. Platform list
+   of an index — `get_manifest` with `raw: true`.
+2. Check the file is not yet taken: if a previous call returned a "file already
+   exists" error — ask the user whether to replace the file (`overwrite: true`)
+   or pick another name. Do not pass `overwrite: true` without consent.
+3. Call `export_image`: `file`, `repository`, `reference`, [`registry`,
+   `platform`, `overwrite`]. Result: `file`, `digest`, `mediaType`, `platform`,
+   `layers`, `bytes`, `registry`, `reference`. On error the incomplete archive
+   is removed by the server automatically.
+4. Tell the user the file path (relative to `mcp.filesDir`), digest, layer
+   count and size. The archive can be loaded with `docker load -i {file}`.
 
-## B. Загрузить образ из архива (`import_image`)
+## B. Import an image from an archive (`import_image`)
 
-1. Уточнить:
-   - `file` — относительный путь к архиву в `mcp.filesDir` (`.tar` или `.tar.gz`);
-   - приёмник: `registry` (по `list_registries`, не `readOnly`),
-     `repository`, `tag`;
-   - если в архиве несколько образов (`docker save` нескольких тегов) —
-     `source` (тег или имя образа из архива); иначе инструмент возьмёт образ
-     по архиву/единственный;
-   - если в архиве multi-platform — нужную платформу `platform` (иначе
-     выбирается по умолчанию).
-2. Проверить целевой реестр/тег: `list_tags`/`get_manifest` в приёмнике — если
-   тег существует, зафиксировать текущий digest и предупредить пользователя о
-   перезаписи.
-3. **Двухэтапное подтверждение `confirm_target`:**
-   - первый вызов `import_image` без `confirm_target` — ничего не меняет,
-     возвращает `confirmationRequired: true` с `target: "<repository>:<tag>"` и
-     `summary` (в сводке будет текущий digest перезаписываемого тега, если он
-     есть);
-   - покажите пользователю `summary` и получите согласие;
-   - повторите вызов с `confirm_target`, равным `target` из ответа.
-   Если вернулся `confirmationRequired` с `expected`/`given` — повторите с
+1. Clarify:
+   - `file` — relative path to the archive inside `mcp.filesDir` (`.tar` or
+     `.tar.gz`);
+   - target: `registry` (from `list_registries`, not `readOnly`), `repository`,
+     `tag`;
+   - if the archive contains several images (a multi-tag `docker save`) —
+     `source` (a tag or image name from the archive); otherwise the tool picks
+     the archive image/the only one;
+   - if the archive is multi-platform — the needed `platform` (otherwise the
+     default is picked).
+2. Check the target registry/tag: `list_tags`/`get_manifest` in the target — if
+   the tag exists, record its current digest and warn the user about overwriting.
+3. **Two-step confirmation `confirm_target`:**
+   - first `import_image` call without `confirm_target` — nothing changes,
+     returns `confirmationRequired: true` with `target: "{repository}:{tag}"` and
+     `summary` (the summary includes the current digest of the overwritten tag,
+     if any);
+   - show `summary` to the user and get consent;
+   - repeat the call with `confirm_target` equal to `target` from the response.
+   If `confirmationRequired` with `expected`/`given` is returned — repeat with
    `expected`.
-4. Проверить результат: дождитесь `digest` в ответе; при необходимости
-   `get_manifest` в приёмнике по `repository:tag` — digest должен совпасть с
-   `digest` из результата импорта. Сообщите пользователю `format`, `digest`,
-   `reference`, `blobsPushed`/`blobsSkipped`.
+4. Verify the result: check `digest` in the response; if needed `get_manifest`
+   in the target by `repository:tag` — the digest must match the `digest` from
+   the import result. Tell the user `format`, `digest`, `reference`,
+   `blobsPushed`/`blobsSkipped`.
 
-## C. Перенос реестр → архив → другой реестр
+## C. Registry → archive → another registry
 
-Комбинация A и B: `export_image` из источника в файл, затем `import_image` того
-же файла в приёмник (с другим `repository`/`tag`). Digest при импорте должен
-совпасть с digest экспорта — если отличается (например, из-за выбора платформы
-у индекса), объясните пользователю: при экспорте индекса выгружается одна
-платформа, её digest и будет в приёмнике. Если платформа не важна и нужен
-бит-в-бит перенос индекса целиком — предпочтительнее `copy_image` между
-реестрами regpanel (см. `promote-image.md`).
+A combination of A and B: `export_image` from the source to a file, then
+`import_image` of the same file into the target (with another `repository`/`tag`).
+The import digest must match the export digest — if it differs (e.g. because of
+platform selection for an index), explain to the user: exporting an index
+exports one platform, and that platform digest is what lands in the target. If
+the platform does not matter and a bit-for-bit move of the whole index is
+needed — prefer `copy_image` between regpanel registries (see
+`promote-image.md`).
 
-## Замечания
+## Notes
 
-- Не используйте `import_image`/`export_image` для внешних реестров, не
-  описанных в конфигурации, — для этого есть `pull_external` (анонимные
-  источники) и `copy_image` (реестры regpanel).
-- Архив из `docker save` (классический или OCI-формат) и `oci-archive` от
-  skopeo принимаются импортом; symlink/hardlink-дедупликация слоёв в `docker
-  save` поддерживается.
-- Не загружайте и не выгружайте архив без явной задачи пользователя: файлы
-  занимают диск в `mcp.filesDir`, а экспорт большого образа может быть долгим.
+- Do not use `import_image`/`export_image` for external registries not described
+  in the configuration — use `pull_external` (anonymous sources) and
+  `copy_image` (regpanel registries) for that.
+- Archives from `docker save` (classic or OCI format) and `oci-archive` from
+  skopeo are accepted on import; symlink/hardlink layer deduplication in
+  `docker save` is supported.
+- Do not load or export archives without an explicit user task: files take disk
+  space in `mcp.filesDir`, and exporting a large image may be slow.
