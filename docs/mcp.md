@@ -295,7 +295,11 @@ ln -s ../../skills/regpanel .claude/skills/regpanel
 ```
 
 Claude Code подхватит `SKILL.md` по frontmatter `name`/`description`; агент
-читает нужный workflow из `workflows/` перед выполнением задачи.
+читает нужный workflow из `workflows/` перед выполнением задачи. Файлы скилла
+написаны на английском (для экономии контекста локальных моделей) и требуют
+отвечать пользователю на его языке. В Claude Code инструменты вызываются с
+префиксом `mcp__regpanel__` (например, `mcp__regpanel__get_manifest`) — в
+`SKILL.md` префикс опущен ради краткости.
 
 ## Горячая перезагрузка
 

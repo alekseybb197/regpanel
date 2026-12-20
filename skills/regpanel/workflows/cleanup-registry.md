@@ -1,73 +1,73 @@
-# Workflow: безопасная очистка реестра
+# Workflow: safe registry cleanup
 
-**Цель:** найти устаревшие/лишние теги и манифесты и удалить их через
-`delete_tag`/`delete_manifest`, не задев нужные образы и с явным подтверждением
-пользователя на каждый объект.
+**Goal:** find outdated/unneeded tags and manifests and delete them via
+`delete_tag`/`delete_manifest` without touching the images that matter, with
+explicit user confirmation for each object.
 
-**Предусловия:** `mcp.readOnly: false`; у реестра в `list_registries`
-`readOnly: false`; MCP-инструменты `list_registries`, `list_repositories`,
+**Prerequisites:** `mcp.readOnly: false`; the registry has `readOnly: false` in
+`list_registries`; MCP tools `list_registries`, `list_repositories`,
 `list_tags`, `get_manifest`, `inspect_image`, `delete_tag`, `delete_manifest`.
-В реестре должно быть включено удаление (`storage.delete.enabled` /
-`REGISTRY_STORAGE_DELETE_ENABLED=true`; для zot — по умолчанию), иначе `405`.
+Deletion must be enabled in the registry (`storage.delete.enabled` /
+`REGISTRY_STORAGE_DELETE_ENABLED=true`; for zot it is on by default), otherwise
+`405`.
 
-## Шаги
+## Steps
 
-1. **Выяснить критерии.** Уточните у пользователя: реестр, репозиторий(и) (или
-   весь каталог), какие теги считать кандидатами на удаление (например, старые
-   версии, только `dev-*`, всё кроме последних N, конкретные теги). Если критерий
-   требует возраста — помните, что тег сам по себе возраст не несёт; ориентиром
-   служит `config.created` из `inspect_image` (дата сборки образа). Не
-   угадывайте молча.
+1. **Define the criteria.** Ask the user: registry, repository(ies) (or the
+   whole catalog), which tags are candidates for deletion (e.g. old versions,
+   only `dev-*`, all but the last N, specific tags). If the criterion depends
+   on age — remember that a tag itself carries no age; the reference is
+   `config.created` from `inspect_image` (image build date). Do not guess
+   silently.
 
-2. **Собрать кандидатов.**
-   - `list_repositories` (если репозиторий не задан) → `list_tags` по каждому
-     нужному репозиторию (учтите `truncated: true`).
-   - Для каждого кандидата: `get_manifest` (тег → `digest`, `mediaType`); при
-     необходимости `inspect_image` → `config.created`.
-   - Отметьте теги, которые указывают на **один и тот же digest** (общий
-     манифест): удаление одного тега не удалит манифест, пока на него ссылаются
-     другие.
+2. **Collect candidates.**
+   - `list_repositories` (if the repository is not specified) → `list_tags` for
+     each needed repository (mind `truncated: true`).
+   - For each candidate: `get_manifest` (tag → `digest`, `mediaType`); if
+     needed, `inspect_image` → `config.created`.
+   - Mark tags that point to the **same digest** (shared manifest): deleting
+     one tag does not delete the manifest while other tags reference it.
 
-3. **Сформировать план и получить согласие.** Покажите пользователю список
-   «репозиторий:тег → digest» с причиной попадания в кандидаты. Предупредите:
-   - удаление тега убирает только ссылку; манифест остаётся, пока на него
-     ссылаются другие теги;
-   - удаление манифеста по digest (`delete_manifest`) необратимо для всех тегов,
-     которые на него ссылаются;
-   - **место на диске не освобождается** до запуска сборки мусора (GC) реестра
-     (`registry garbage-collect` / `zot gc`) — через MCP она недоступна.
+3. **Build a plan and get consent.** Show the user the list
+   "repository:tag → digest" with the reason for selection. Warn that:
+   - deleting a tag removes only the reference; the manifest stays while other
+     tags reference it;
+   - deleting a manifest by digest (`delete_manifest`) is irreversible for all
+     tags referencing it;
+   - **disk space is not freed** until the registry garbage collection runs
+     (`registry garbage-collect` / `zot gc`) — not available via MCP.
 
-   Без согласия пользователя ничего не удаляйте.
+   Do not delete anything without user consent.
 
-4. **Удалять по одному, с подтверждением.**
-   Для каждого тега:
-   - Первый вызов `delete_tag`: `registry`, `repository`, `tag` (без
-     `confirm_digest`). Ответ — `confirmationRequired: true`, `digest` и `summary`.
-   - Сверьте `digest` с планом; если тег перетегирован (digest изменился) —
-     остановитесь и покажите пользователю новое состояние.
-   - Покажите `summary` пользователю и получите подтверждение именно на этот
-     объект, затем повторите вызов с `confirm_digest: "<digest>"`.
-   - Проверьте исчезновение тега: `list_tags` по репозиторию.
+4. **Delete one by one, with confirmation.**
+   For each tag:
+   - First `delete_tag` call: `registry`, `repository`, `tag` (without
+     `confirm_digest`). Response — `confirmationRequired: true`, `digest` and
+     `summary`.
+   - Compare `digest` with the plan; if the tag was retagged (digest changed) —
+     stop and show the user the new state.
+   - Show `summary` to the user and get confirmation for this exact object, then
+     repeat with `confirm_digest: "{digest}"`.
+   - Verify the tag is gone: `list_tags` for the repository.
 
-   `delete_manifest` используйте только если пользователь осознанно просит
-   удалить манифест по digest (например, нетегированный после удаления тегов):
-   `registry`, `repository`, `digest` → первый вызов без `confirm_digest`
-   возвращает подтверждение → покажите сводку → повторите с `confirm_digest`,
-   равным тому же digest.
+   Use `delete_manifest` only if the user explicitly asks to delete a manifest
+   by digest (e.g. untagged after tag deletion): `registry`, `repository`,
+   `digest` → the first call without `confirm_digest` returns a confirmation →
+   show the summary → repeat with `confirm_digest` equal to the same digest.
 
-5. **Отчёт.** Перечислите удалённое (что удалено, что пропущено/не существует,
-   какие ошибки) и напомните, что диск освободит GC реестра.
+5. **Report.** List what was deleted (deleted, skipped/not found, errors) and
+   remind that registry GC frees the disk.
 
-## Замечания
+## Notes
 
-- **Никаких массовых авто-подтверждений:** не подставляйте `confirm_digest`
-  программой без согласия пользователя, не удаляйте «всё, что нашлось» без
-  показа плана.
-- `405` от реестра — удаление выключено в его конфигурации; подсказка придёт в
-  тексте ошибки. Сообщите пользователю и остановитесь.
-- После удаления тега репозиторий может исчезнуть из каталога, если у него не
-  осталось тегов — это нормально.
-- Если реестр с `containerApi` (Selectel и т.п.), удаление идёт через него
-  автоматически; сборка мусора провайдера через MCP недоступна.
-- Повторный `delete_tag` по уже удалённому тегу вернёт ошибку — это не повод
-  повторять операцию.
+- **No bulk auto-confirmations:** never substitute `confirm_digest`
+  programmatically without user consent, never delete "everything found"
+  without showing the plan.
+- `405` from the registry — deletion is disabled in its configuration; the hint
+  comes in the error text. Tell the user and stop.
+- After deleting a tag the repository may disappear from the catalog if no tags
+  remain — that is normal.
+- For a registry with `containerApi` (Selectel etc.) deletion goes through it
+  automatically; provider garbage collection is not available via MCP.
+- A repeated `delete_tag` for an already deleted tag returns an error — not a
+  reason to retry the operation.
